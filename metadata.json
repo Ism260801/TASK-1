@@ -1,0 +1,6 @@
+{
+  "name": "Shelfmark",
+  "description": "Inventory intelligence platform helping retailers prevent expiry losses through batch monitoring, urgency prioritization, and owner-approved smart discounts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
