@@ -1,386 +1,232 @@
-import { useState } from 'react';
-import { Check, Lock, RotateCcw, Save, Shield } from 'lucide-react';
-import type {
-  DiscountRuleConfig,
-  ExpiryThresholds,
-  Store,
-  StoreSettings,
-  UserProfile,
-} from '../../types/inventory';
-import { canApproveDiscount, canEditSettings } from '../../domain/intelligence';
+import { useEffect, useState } from 'react';
+import { Lock, RotateCcw, Save, ShieldCheck } from 'lucide-react';
+import type { LaunchSettings, UserProfile, Workspace } from '../../types/inventory';
+import { canEditSettings } from '../../domain/intelligence';
 
 interface SettingsViewProps {
-  store: Store;
+  workspace: Workspace;
   user: UserProfile;
-  settings: StoreSettings;
+  settings: LaunchSettings;
   onSaveSettings: (payload: {
-    storeName: string;
-    storeLocation: string;
-    thresholds: ExpiryThresholds;
-    discountRules: DiscountRuleConfig;
+    workspaceName: string;
+    workspaceLocation: string;
+    defaultMinTicket: number;
+    closingSoonPctThreshold: number;
+    maxOversubscriptionPct: number;
+    autoCloseAtTarget: boolean;
   }) => Promise<void>;
   onResetDemoData: () => Promise<void>;
 }
 
 export function SettingsView({
-  store,
+  workspace,
   user,
   settings,
   onSaveSettings,
   onResetDemoData,
 }: SettingsViewProps) {
-  const [storeName, setStoreName] = useState(store.name);
-  const [storeLocation, setStoreLocation] = useState(store.location);
-  const [thresholds, setThresholds] = useState<ExpiryThresholds>(settings.thresholds);
-  const [rules, setRules] = useState<DiscountRuleConfig>(settings.discountRules);
-  const [error, setError] = useState<string | null>(null);
+  const [workspaceName, setWorkspaceName] = useState(workspace.name);
+  const [workspaceLocation, setWorkspaceLocation] = useState(workspace.location);
+  const [defaultMinTicket, setDefaultMinTicket] = useState(settings.defaultMinTicket);
+  const [closingSoonPctThreshold, setClosingSoonPctThreshold] = useState(
+    settings.closingSoonPctThreshold
+  );
+  const [maxOversubscriptionPct, setMaxOversubscriptionPct] = useState(
+    settings.maxOversubscriptionPct
+  );
+  const [autoCloseAtTarget, setAutoCloseAtTarget] = useState(settings.autoCloseAtTarget);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
 
   const canEdit = canEditSettings(user.role);
-  const isOwner = canApproveDiscount(user.role);
+
+  useEffect(() => {
+    setWorkspaceName(workspace.name);
+    setWorkspaceLocation(workspace.location);
+    setDefaultMinTicket(settings.defaultMinTicket);
+    setClosingSoonPctThreshold(settings.closingSoonPctThreshold);
+    setMaxOversubscriptionPct(settings.maxOversubscriptionPct);
+    setAutoCloseAtTarget(settings.autoCloseAtTarget);
+  }, [workspace, settings]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    if (!(thresholds.criticalDays < thresholds.highDays && thresholds.highDays < thresholds.moderateDays)) {
-      setError('Urgency windows must increase strictly: Critical < High < Moderate.');
-      return;
-    }
+    if (!canEdit) return;
     setSaving(true);
     try {
       await onSaveSettings({
-        storeName,
-        storeLocation,
-        thresholds,
-        discountRules: rules,
+        workspaceName,
+        workspaceLocation,
+        defaultMinTicket,
+        closingSoonPctThreshold,
+        maxOversubscriptionPct,
+        autoCloseAtTarget,
       });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save settings');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-[#202925]">Store Settings</h1>
-        <p className="text-sm text-[#5F6A64] mt-1">
-          Configure store details, expiry urgency thresholds, rule-based markdown bands, and team access control.
-        </p>
+    <div className="space-y-6 max-w-3xl">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-[#202925]">
+            Launchpad Settings
+          </h1>
+          <p className="text-sm text-[#5F6A64] mt-1">
+            Configure workspace identity, funding thresholds, and investor ticket governance.
+          </p>
+        </div>
+
+        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#E3E8E2] text-xs font-medium text-[#202925] self-start sm:self-auto">
+          {canEdit ? (
+            <>
+              <ShieldCheck className="w-3.5 h-3.5 text-[#32836B]" />
+              Owner Controls Active
+            </>
+          ) : (
+            <>
+              <Lock className="w-3.5 h-3.5 text-[#78827C]" />
+              Read-Only (Investor Role)
+            </>
+          )}
+        </span>
       </div>
 
-      {!canEdit && (
-        <div className="bg-[#FAFBF9] border border-[#E3E8E2] rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs text-[#5F6A64]">
-          <Lock className="w-4 h-4 text-[#B87314] shrink-0" />
-          <span>
-            You are signed in as <strong className="text-[#202925] capitalize">{user.role}</strong>. Store configuration and discount rules are read-only for Floor Staff.
-          </span>
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {error && (
-          <p className="text-xs text-[#B53D39] bg-[#FDF2F2] border border-[#D65B57]/30 rounded-lg px-4 py-3">
-            {error}
-          </p>
-        )}
-
-        {/* Store Profile */}
-        <section className="bg-white border border-[#E3E8E2] rounded-xl p-6 space-y-4">
-          <h2 className="text-sm font-semibold text-[#202925]">Store Profile</h2>
+      <form
+        onSubmit={handleSubmit}
+        className="bg-white border border-[#E3E8E2] rounded-xl p-6 space-y-6"
+      >
+        <div className="space-y-4">
+          <h2 className="text-sm font-semibold text-[#202925]">Workspace Identity</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="set-store-name" className="block text-xs font-medium text-[#202925] mb-1">
-                Store Name
+              <label htmlFor="ws-name" className="block text-xs font-medium text-[#202925] mb-1">
+                Workspace / Brand Name
               </label>
               <input
-                id="set-store-name"
+                id="ws-name"
                 disabled={!canEdit}
-                value={storeName}
-                onChange={(e) => setStoreName(e.target.value)}
-                className="w-full h-10 px-3 text-sm bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3] disabled:text-[#5F6A64]"
+                value={workspaceName}
+                onChange={(e) => setWorkspaceName(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3] disabled:text-[#78827C]"
               />
             </div>
             <div>
-              <label htmlFor="set-store-loc" className="block text-xs font-medium text-[#202925] mb-1">
-                Location Label
+              <label htmlFor="ws-loc" className="block text-xs font-medium text-[#202925] mb-1">
+                Location / Subtitle
               </label>
               <input
-                id="set-store-loc"
+                id="ws-loc"
                 disabled={!canEdit}
-                value={storeLocation}
-                onChange={(e) => setStoreLocation(e.target.value)}
-                className="w-full h-10 px-3 text-sm bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3] disabled:text-[#5F6A64]"
+                value={workspaceLocation}
+                onChange={(e) => setWorkspaceLocation(e.target.value)}
+                className="w-full h-10 px-3 text-sm bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3] disabled:text-[#78827C]"
               />
             </div>
           </div>
-        </section>
+        </div>
 
-        {/* Urgency Thresholds */}
-        <section className="bg-white border border-[#E3E8E2] rounded-xl p-6 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#202925]">Expiry Urgency Thresholds</h2>
-            <p className="text-xs text-[#5F6A64] mt-0.5">
-              Define day windows used to classify batches dynamically against today&apos;s date.
-            </p>
-          </div>
+        <div className="pt-5 border-t border-[#E3E8E2] space-y-4">
+          <h2 className="text-sm font-semibold text-[#202925]">Investment Governance Rules</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label htmlFor="set-crit" className="block text-xs font-medium text-[#202925] mb-1">
-                Critical Window (0–N days)
+              <label htmlFor="s-min" className="block text-xs font-medium text-[#202925] mb-1">
+                Default Min Ticket ($)
               </label>
               <input
-                id="set-crit"
+                id="s-min"
                 type="number"
-                min={1}
-                max={14}
                 disabled={!canEdit}
-                value={thresholds.criticalDays}
-                onChange={(e) =>
-                  setThresholds({ ...thresholds, criticalDays: Number(e.target.value) })
-                }
+                value={defaultMinTicket}
+                onChange={(e) => setDefaultMinTicket(Number(e.target.value))}
                 className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
               />
             </div>
             <div>
-              <label htmlFor="set-high" className="block text-xs font-medium text-[#202925] mb-1">
-                High Risk Window (max days)
+              <label htmlFor="s-close" className="block text-xs font-medium text-[#202925] mb-1">
+                Closing Soon Threshold (%)
               </label>
               <input
-                id="set-high"
+                id="s-close"
                 type="number"
-                min={2}
-                max={30}
+                min={50}
+                max={99}
                 disabled={!canEdit}
-                value={thresholds.highDays}
-                onChange={(e) =>
-                  setThresholds({ ...thresholds, highDays: Number(e.target.value) })
-                }
+                value={closingSoonPctThreshold}
+                onChange={(e) => setClosingSoonPctThreshold(Number(e.target.value))}
                 className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
               />
             </div>
             <div>
-              <label htmlFor="set-mod" className="block text-xs font-medium text-[#202925] mb-1">
-                Moderate Window (max days)
+              <label htmlFor="s-cap" className="block text-xs font-medium text-[#202925] mb-1">
+                Oversubscription Cap (%)
               </label>
               <input
-                id="set-mod"
+                id="s-cap"
                 type="number"
-                min={3}
-                max={60}
+                min={100}
+                max={200}
                 disabled={!canEdit}
-                value={thresholds.moderateDays}
-                onChange={(e) =>
-                  setThresholds({ ...thresholds, moderateDays: Number(e.target.value) })
-                }
+                value={maxOversubscriptionPct}
+                onChange={(e) => setMaxOversubscriptionPct(Number(e.target.value))}
                 className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
               />
             </div>
           </div>
-        </section>
 
-        {/* Smart Discount Rules */}
-        <section className="bg-white border border-[#E3E8E2] rounded-xl p-6 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#202925]">
-              Rule-Based Smart Discount Parameters
-            </h2>
-            <p className="text-xs text-[#5F6A64] mt-0.5">
-              Every proposal still requires explicit Store Owner approval before publishing.
-            </p>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label htmlFor="rule-crit" className="block text-xs font-medium text-[#202925] mb-1">
-                Critical Band Base (%)
-              </label>
-              <input
-                id="rule-crit"
-                type="number"
-                min={5}
-                max={70}
-                disabled={!canEdit}
-                value={rules.criticalDiscountPct}
-                onChange={(e) =>
-                  setRules({ ...rules, criticalDiscountPct: Number(e.target.value) })
+          <label className="flex items-center gap-3 pt-1 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={!canEdit}
+              checked={autoCloseAtTarget}
+              onChange={(e) => setAutoCloseAtTarget(e.target.checked)}
+              className="w-4 h-4 rounded accent-[#32836B]"
+            />
+            <span className="text-xs text-[#202925]">
+              Automatically stop accepting new investor commitments once a product reaches 100% of
+              its funding target
+            </span>
+          </label>
+        </div>
+
+        <div className="pt-5 border-t border-[#E3E8E2] flex flex-wrap items-center justify-between gap-3">
+          {canEdit ? (
+            <button
+              type="button"
+              disabled={resetting}
+              onClick={async () => {
+                setResetting(true);
+                try {
+                  await onResetDemoData();
+                } finally {
+                  setResetting(false);
                 }
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
-              />
-            </div>
-            <div>
-              <label htmlFor="rule-high" className="block text-xs font-medium text-[#202925] mb-1">
-                High Risk Base (%)
-              </label>
-              <input
-                id="rule-high"
-                type="number"
-                min={5}
-                max={60}
-                disabled={!canEdit}
-                value={rules.highDiscountPct}
-                onChange={(e) =>
-                  setRules({ ...rules, highDiscountPct: Number(e.target.value) })
-                }
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
-              />
-            </div>
-            <div>
-              <label htmlFor="rule-mod" className="block text-xs font-medium text-[#202925] mb-1">
-                Moderate Band Base (%)
-              </label>
-              <input
-                id="rule-mod"
-                type="number"
-                min={5}
-                max={50}
-                disabled={!canEdit}
-                value={rules.moderateDiscountPct}
-                onChange={(e) =>
-                  setRules({ ...rules, moderateDiscountPct: Number(e.target.value) })
-                }
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
-              />
-            </div>
-            <div>
-              <label htmlFor="rule-floor" className="block text-xs font-medium text-[#202925] mb-1">
-                Min Margin Floor (%)
-              </label>
-              <input
-                id="rule-floor"
-                type="number"
-                min={0}
-                max={40}
-                disabled={!canEdit}
-                value={rules.minMarginFloorPct}
-                onChange={(e) =>
-                  setRules({ ...rules, minMarginFloorPct: Number(e.target.value) })
-                }
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
-              />
-            </div>
-            <div>
-              <label htmlFor="rule-vol-qty" className="block text-xs font-medium text-[#202925] mb-1">
-                High-Stock Qty Trigger
-              </label>
-              <input
-                id="rule-vol-qty"
-                type="number"
-                min={5}
-                max={500}
-                disabled={!canEdit}
-                value={rules.highStockBonusQty}
-                onChange={(e) =>
-                  setRules({ ...rules, highStockBonusQty: Number(e.target.value) })
-                }
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
-              />
-            </div>
-            <div>
-              <label htmlFor="rule-vol-pct" className="block text-xs font-medium text-[#202925] mb-1">
-                High-Stock Extra Markdown (%)
-              </label>
-              <input
-                id="rule-vol-pct"
-                type="number"
-                min={0}
-                max={20}
-                disabled={!canEdit}
-                value={rules.highStockBonusPct}
-                onChange={(e) =>
-                  setRules({ ...rules, highStockBonusPct: Number(e.target.value) })
-                }
-                className="w-full h-10 px-3 text-sm font-mono bg-white border border-[#E3E8E2] rounded-lg disabled:bg-[#F6F7F3]"
-              />
-            </div>
-          </div>
+              }}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#E3E8E2] hover:bg-[#F6F7F3] text-xs font-medium text-[#5F6A64]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {resetting ? 'Resetting...' : 'Reset Sample Launches'}
+            </button>
+          ) : (
+            <span className="text-xs text-[#78827C]">
+              Switch to the Owner role in the top menu to edit settings.
+            </span>
+          )}
 
           {canEdit && (
-            <div className="pt-2 flex justify-end">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#32836B] hover:bg-[#286C58] text-white text-xs font-medium disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {saving ? 'Saving...' : 'Save Configuration'}
-              </button>
-            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#32836B] hover:bg-[#286C58] text-white text-xs font-medium disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving ? 'Saving...' : 'Save Settings'}
+            </button>
           )}
-        </section>
+        </div>
       </form>
-
-      {/* Role Permissions Matrix */}
-      <section className="bg-white border border-[#E3E8E2] rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#E3E8E2] flex items-center gap-2">
-          <Shield className="w-4 h-4 text-[#32836B]" />
-          <h2 className="text-sm font-semibold text-[#202925]">Role-Based Access Control Matrix</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="bg-[#FAFBF9] border-b border-[#E3E8E2] text-[11px] font-medium text-[#5F6A64]">
-                <th className="py-3 pl-6 pr-3">Capability</th>
-                <th className="py-3 px-3 text-center">Owner</th>
-                <th className="py-3 px-3 text-center">Manager</th>
-                <th className="py-3 pl-3 pr-6 text-center">Staff</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E3E8E2]">
-              {[
-                { name: 'Monitor expiry queue & adjust stock counts', o: true, m: true, s: true },
-                { name: 'Add, edit, and delete catalog products', o: true, m: true, s: false },
-                { name: 'Configure urgency thresholds & discount rules', o: true, m: true, s: false },
-                { name: 'Approve, reject & publish customer discounts', o: true, m: false, s: false },
-              ].map((row) => (
-                <tr key={row.name}>
-                  <td className="py-3 pl-6 pr-3 text-[#202925]">{row.name}</td>
-                  {[row.o, row.m, row.s].map((allowed, idx) => (
-                    <td key={idx} className="py-3 px-3 text-center">
-                      {allowed ? (
-                        <Check className="w-4 h-4 text-[#32836B] mx-auto" aria-label="Allowed" />
-                      ) : (
-                        <span className="text-[#78827C]" aria-label="Restricted">
-                          —
-                        </span>
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Demonstration Reset */}
-      {isOwner && (
-        <section className="bg-white border border-[#E3E8E2] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#202925]">Reset Sample Demonstration Data</h2>
-            <p className="text-xs text-[#5F6A64] mt-1">
-              Restore the Roots & Rye Market sample store to its clean baseline for live presentations.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={resetting}
-            onClick={async () => {
-              setResetting(true);
-              try {
-                await onResetDemoData();
-              } finally {
-                setResetting(false);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg border border-[#E3E8E2] hover:bg-[#F6F7F3] text-xs font-medium text-[#202925] whitespace-nowrap self-start sm:self-auto disabled:opacity-50"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-[#5F6A64]" />
-            {resetting ? 'Resetting...' : 'Reset Demo Data'}
-          </button>
-        </section>
-      )}
     </div>
   );
 }

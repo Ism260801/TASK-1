@@ -1,13 +1,11 @@
 import type {
   BootstrapPayload,
-  DiscountRuleConfig,
-  ExpiryThresholds,
-  StockMovement,
+  InvestmentInstrument,
+  LaunchProduct,
   UserProfile,
   UserRole,
 } from '../types/inventory';
 
-// Token kept strictly in module memory — never persisted to localStorage.
 let authToken: string | null = null;
 
 export function setAuthToken(token: string | null): void {
@@ -18,31 +16,26 @@ export function getAuthToken(): string | null {
   return authToken;
 }
 
-async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> | undefined),
+    ...((options.headers as Record<string, string>) ?? {}),
   };
   if (authToken) {
     headers.Authorization = `Bearer ${authToken}`;
   }
-
-  const res = await fetch(url, {
-    ...options,
-    headers,
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
-    throw new Error(message);
+  const response = await fetch(path, { ...options, headers });
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!response.ok) {
+    throw new Error(data.error || `Request failed (${response.status})`);
   }
   return data as T;
 }
 
 export const api = {
   async loginDemoRole(role: UserRole): Promise<{ token: string; user: UserProfile }> {
-    const res = await requestJson<{ token: string; user: UserProfile }>('/api/auth/demo-role', {
+    const res = await request<{ token: string; user: UserProfile }>('/api/auth/demo-role', {
       method: 'POST',
       body: JSON.stringify({ role }),
     });
@@ -51,7 +44,7 @@ export const api = {
   },
 
   async login(email: string, password: string): Promise<{ token: string; user: UserProfile }> {
-    const res = await requestJson<{ token: string; user: UserProfile }>('/api/auth/login', {
+    const res = await request<{ token: string; user: UserProfile }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
     });
@@ -64,8 +57,9 @@ export const api = {
     email: string;
     password: string;
     role: UserRole;
+    organization?: string;
   }): Promise<{ token: string; user: UserProfile }> {
-    const res = await requestJson<{ token: string; user: UserProfile }>('/api/auth/register', {
+    const res = await request<{ token: string; user: UserProfile }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -75,184 +69,91 @@ export const api = {
 
   async logout(): Promise<void> {
     if (authToken) {
-      await requestJson('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      try {
+        await request('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // Ignore network errors on logout
+      }
     }
     setAuthToken(null);
   },
 
-  async getBootstrap(): Promise<BootstrapPayload> {
-    return requestJson<BootstrapPayload>('/api/bootstrap');
-  },
-
   async getPublicPreview(): Promise<
-    Pick<
-      BootstrapPayload,
-      'store' | 'settings' | 'categories' | 'products' | 'batches' | 'recommendations' | 'sales'
-    >
+    Pick<BootstrapPayload, 'workspace' | 'settings' | 'categories' | 'products' | 'investments'>
   > {
-    return requestJson('/api/public/demo-preview');
+    return request('/api/public/demo-preview');
   },
 
-  async createProduct(payload: {
-    name: string;
-    sku: string;
-    barcode: string;
-    categoryId: string;
-    supplier: string;
-    unit: string;
-    purchasePrice: number;
-    sellingPrice: number;
-    imageUrl?: string;
-    initialBatch?: {
-      batchNumber: string;
-      quantity: number;
-      expiryDate: string;
-    };
-  }): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson('/api/products', {
+  async getBootstrap(): Promise<BootstrapPayload> {
+    return request('/api/bootstrap');
+  },
+
+  async createProduct(
+    payload: Omit<LaunchProduct, 'id' | 'createdAt' | 'manualDraft'>
+  ): Promise<{ bootstrap: BootstrapPayload }> {
+    return request('/api/products', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
   async updateProduct(
-    productId: string,
-    payload: {
-      name?: string;
-      sku?: string;
-      barcode?: string;
-      categoryId?: string;
-      supplier?: string;
-      unit?: string;
-      purchasePrice?: number;
-      sellingPrice?: number;
-      imageUrl?: string;
-    }
+    id: string,
+    payload: Partial<Omit<LaunchProduct, 'id' | 'createdAt'>>
   ): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/products/${encodeURIComponent(productId)}`, {
+    return request(`/api/products/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
   },
 
-  async deleteProduct(productId: string): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/products/${encodeURIComponent(productId)}`, {
-      method: 'DELETE',
-    });
+  async deleteProduct(id: string): Promise<{ bootstrap: BootstrapPayload }> {
+    return request(`/api/products/${id}`, { method: 'DELETE' });
   },
 
-  async createBatch(payload: {
+  async submitInvestment(payload: {
     productId: string;
-    batchNumber: string;
-    quantity: number;
-    expiryDate: string;
+    amount: number;
+    instrument: InvestmentInstrument;
+    note?: string;
   }): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson('/api/batches', {
+    return request('/api/investments', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  async adjustBatch(
-    batchId: string,
-    payload: {
-      quantityDelta: number;
-      type: StockMovement['type'];
-      reason: string;
-    }
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/batches/${encodeURIComponent(batchId)}/adjust`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
+  async approveInvestment(id: string): Promise<{ bootstrap: BootstrapPayload }> {
+    return request(`/api/investments/${id}/approve`, { method: 'PATCH' });
   },
 
-  async resolveBatch(batchId: string, note: string): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/batches/${encodeURIComponent(batchId)}/resolve`, {
-      method: 'PATCH',
-      body: JSON.stringify({ note }),
-    });
-  },
-
-  async generateDiscount(batchId: string): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson('/api/discounts/generate', {
-      method: 'POST',
-      body: JSON.stringify({ batchId }),
-    });
-  },
-
-  async editDiscount(
-    recommendationId: string,
-    discountPct: number,
-    offerChannel?: string
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/discounts/${encodeURIComponent(recommendationId)}/edit`, {
-      method: 'PATCH',
-      body: JSON.stringify({ discountPct, offerChannel }),
-    });
-  },
-
-  async approveDiscount(
-    recommendationId: string,
-    offerChannel?: string
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/discounts/${encodeURIComponent(recommendationId)}/approve`, {
-      method: 'PATCH',
-      body: JSON.stringify({ offerChannel }),
-    });
-  },
-
-  async rejectDiscount(
-    recommendationId: string,
-    reason: string
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/discounts/${encodeURIComponent(recommendationId)}/reject`, {
+  async declineInvestment(id: string, reason: string): Promise<{ bootstrap: BootstrapPayload }> {
+    return request(`/api/investments/${id}/decline`, {
       method: 'PATCH',
       body: JSON.stringify({ reason }),
     });
   },
 
-  async publishDiscount(
-    recommendationId: string,
-    offerChannel?: string
-  ): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson(`/api/discounts/${encodeURIComponent(recommendationId)}/publish`, {
-      method: 'PATCH',
-      body: JSON.stringify({ offerChannel }),
-    });
-  },
-
-  async recordSale(payload: {
-    batchId: string;
-    quantitySold: number;
-    recommendationId?: string;
-  }): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson('/api/sales', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-
   async updateSettings(payload: {
-    storeName?: string;
-    storeLocation?: string;
-    thresholds?: ExpiryThresholds;
-    discountRules?: DiscountRuleConfig;
+    workspaceName?: string;
+    workspaceLocation?: string;
+    defaultMinTicket?: number;
+    closingSoonPctThreshold?: number;
+    maxOversubscriptionPct?: number;
+    autoCloseAtTarget?: boolean;
   }): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson('/api/settings', {
+    return request('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
 
   async markAllNotificationsRead(): Promise<{ bootstrap: BootstrapPayload }> {
-    return requestJson('/api/notifications/read-all', {
-      method: 'PATCH',
-    });
+    return request('/api/notifications/read-all', { method: 'PATCH' });
   },
 
   async resetDemoData(): Promise<{ token: string; bootstrap: BootstrapPayload }> {
-    const res = await requestJson<{ token: string; bootstrap: BootstrapPayload }>('/api/demo/reset', {
+    const res = await request<{ token: string; bootstrap: BootstrapPayload }>('/api/demo/reset', {
       method: 'POST',
     });
     setAuthToken(res.token);

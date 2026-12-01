@@ -1,24 +1,22 @@
 import crypto from 'node:crypto';
 import type {
+  ActivityLog,
   BootstrapPayload,
   Category,
-  DiscountRecommendation,
-  InventoryBatch,
+  InvestmentInstrument,
+  InvestmentOffer,
+  LaunchProduct,
+  LaunchSettings,
   NotificationItem,
-  Product,
-  SalesRecord,
-  StockMovement,
-  Store,
-  StoreSettings,
   UserProfile,
   UserRole,
+  Workspace,
 } from '../src/types/inventory.ts';
 import {
   addDaysToDateString,
-  calculateDaysRemaining,
-  computeSmartDiscountProposal,
-  DEFAULT_DISCOUNT_RULES,
-  DEFAULT_THRESHOLDS,
+  calculateEstimatedShare,
+  calculateProjectedReturn,
+  toDateOnlyString,
 } from '../src/domain/intelligence.ts';
 
 export interface StoredUser extends UserProfile {
@@ -26,1290 +24,969 @@ export interface StoredUser extends UserProfile {
   passwordSalt: string;
 }
 
-export interface RelationalDatabase {
-  stores: Store[];
-  users: StoredUser[];
-  settings: StoreSettings[];
-  categories: Category[];
-  products: Product[];
-  batches: InventoryBatch[];
-  movements: StockMovement[];
-  recommendations: DiscountRecommendation[];
-  sales: SalesRecord[];
-  notifications: NotificationItem[];
-}
+export const PRODUCT_IMAGE_PRESETS = [
+  {
+    label: '65" 4K OLED Smart TV',
+    url: '/src/assets/images/launch_oled_tv_1796144742793.jpg',
+  },
+  {
+    label: '32" 6K Pro Studio Monitor',
+    url: '/src/assets/images/launch_studio_monitor_1796144744070.jpg',
+  },
+  {
+    label: 'Spatial ANC Headphones',
+    url: '/src/assets/images/launch_anc_headphones_1796144746486.jpg',
+  },
+  {
+    label: '4K Laser Projector',
+    url: '/src/assets/images/launch_laser_projector_1796144908739.jpg',
+  },
+  {
+    label: 'Smart Home Hub & Keyboard',
+    url: '/src/assets/images/launch_smart_hub_1796144909819.jpg',
+  },
+];
 
-export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
-  const salt = existingSalt ?? crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return { hash, salt };
+export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
+  const actualSalt = salt ?? crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, actualSalt, 64).toString('hex');
+  return { hash, salt: actualSalt };
 }
 
 export function verifyPassword(password: string, hash: string, salt: string): boolean {
-  const derived = crypto.scryptSync(password, salt, 64);
-  const stored = Buffer.from(hash, 'hex');
-  if (derived.length !== stored.length) return false;
-  return crypto.timingSafeEqual(derived, stored);
+  const computed = crypto.scryptSync(password, salt, 64).toString('hex');
+  return crypto.timingSafeEqual(Buffer.from(computed, 'hex'), Buffer.from(hash, 'hex'));
 }
 
-export function toPublicUser(u: StoredUser): UserProfile {
+export function toPublicUser(user: StoredUser): UserProfile {
   return {
-    id: u.id,
-    storeId: u.storeId,
-    name: u.name,
-    email: u.email,
-    role: u.role,
-    title: u.title,
+    id: user.id,
+    workspaceId: user.workspaceId,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    title: user.title,
+    organization: user.organization,
   };
 }
 
-export const DEMO_STORE_ID = 'store-roots-rye';
-
-const PRODUCT_IMAGES = {
-  milk: '/src/assets/images/product_organic_milk_1796040900749.jpg',
-  sourdough: '/src/assets/images/product_sourdough_loaf_1796040902568.jpg',
-  yogurt: '/src/assets/images/product_greek_yogurt_1796040902471.jpg',
-  juice: '/src/assets/images/product_cold_pressed_juice_1796040902239.jpg',
-  cheese: '/src/assets/images/product_artisan_cheese_1796040914462.jpg',
-};
-
-export function createSeedDatabase(referenceDate: Date = new Date()): RelationalDatabase {
-  const nowIso = referenceDate.toISOString();
-  const daysAgoIso = (days: number) =>
-    new Date(referenceDate.getTime() - days * 86_400_000).toISOString();
-
-  const store: Store = {
-    id: DEMO_STORE_ID,
-    name: 'Roots & Rye Market',
-    location: 'Portland, OR — Sample Store',
-    currency: 'USD',
-    isDemoData: true,
-    createdAt: daysAgoIso(90),
-  };
-
-  const ownerCreds = hashPassword('owner-demo-2026');
-  const managerCreds = hashPassword('manager-demo-2026');
-  const staffCreds = hashPassword('staff-demo-2026');
-
-  const users: StoredUser[] = [
-    {
-      id: 'user-owner',
-      storeId: DEMO_STORE_ID,
-      name: 'Clara Vance',
-      email: 'clara@rootsandrye.demo',
-      role: 'owner',
-      title: 'Store Owner',
-      passwordHash: ownerCreds.hash,
-      passwordSalt: ownerCreds.salt,
-    },
-    {
-      id: 'user-manager',
-      storeId: DEMO_STORE_ID,
-      name: 'Marcus Reid',
-      email: 'marcus@rootsandrye.demo',
-      role: 'manager',
-      title: 'Inventory Manager',
-      passwordHash: managerCreds.hash,
-      passwordSalt: managerCreds.salt,
-    },
-    {
-      id: 'user-staff',
-      storeId: DEMO_STORE_ID,
-      name: 'Elena Sato',
-      email: 'elena@rootsandrye.demo',
-      role: 'staff',
-      title: 'Floor Associate',
-      passwordHash: staffCreds.hash,
-      passwordSalt: staffCreds.salt,
-    },
-  ];
-
-  const settings: StoreSettings[] = [
-    {
-      storeId: DEMO_STORE_ID,
-      thresholds: { ...DEFAULT_THRESHOLDS },
-      discountRules: { ...DEFAULT_DISCOUNT_RULES },
-      requireOwnerApproval: true,
-    },
-  ];
-
-  const categories: Category[] = [
-    { id: 'cat-dairy', storeId: DEMO_STORE_ID, name: 'Dairy & Chilled', defaultShelfLifeDays: 12 },
-    { id: 'cat-bakery', storeId: DEMO_STORE_ID, name: 'Artisan Bakery', defaultShelfLifeDays: 4 },
-    { id: 'cat-beverages', storeId: DEMO_STORE_ID, name: 'Cold-Pressed & Juices', defaultShelfLifeDays: 9 },
-    { id: 'cat-deli', storeId: DEMO_STORE_ID, name: 'Cheese & Deli', defaultShelfLifeDays: 21 },
-    { id: 'cat-produce', storeId: DEMO_STORE_ID, name: 'Fresh Produce', defaultShelfLifeDays: 7 },
-    { id: 'cat-pantry', storeId: DEMO_STORE_ID, name: 'Specialty Pantry', defaultShelfLifeDays: 45 },
-  ];
-
-  const products: Product[] = [
-    {
-      id: 'prod-milk',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-dairy',
-      name: 'Organic Pasture Whole Milk (1L)',
-      sku: 'DRY-1042',
-      barcode: '0849102001042',
-      supplier: 'Meadowbrook Creamery',
-      unit: 'bottles',
-      purchasePrice: 3.1,
-      sellingPrice: 5.5,
-      imageUrl: PRODUCT_IMAGES.milk,
-      createdAt: daysAgoIso(45),
-      updatedAt: daysAgoIso(2),
-    },
-    {
-      id: 'prod-sourdough',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-bakery',
-      name: 'Country Heritage Sourdough Loaf',
-      sku: 'BKR-2018',
-      barcode: '0849102002018',
-      supplier: 'Hearthstone Mill Bakery',
-      unit: 'loaves',
-      purchasePrice: 3.4,
-      sellingPrice: 7.25,
-      imageUrl: PRODUCT_IMAGES.sourdough,
-      createdAt: daysAgoIso(40),
-      updatedAt: daysAgoIso(1),
-    },
-    {
-      id: 'prod-yogurt',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-dairy',
-      name: 'Terra Strained Greek Yogurt (454g)',
-      sku: 'DRY-1089',
-      barcode: '0849102001089',
-      supplier: 'Terra Organics Dairy',
-      unit: 'tubs',
-      purchasePrice: 3.6,
-      sellingPrice: 6.8,
-      imageUrl: PRODUCT_IMAGES.yogurt,
-      createdAt: daysAgoIso(35),
-      updatedAt: daysAgoIso(3),
-    },
-    {
-      id: 'prod-juice',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-beverages',
-      name: 'Botanical Cold-Pressed Green Juice',
-      sku: 'BEV-3011',
-      barcode: '0849102003011',
-      supplier: 'Orchard Press Co.',
-      unit: 'bottles',
-      purchasePrice: 4.1,
-      sellingPrice: 8.5,
-      imageUrl: PRODUCT_IMAGES.juice,
-      createdAt: daysAgoIso(32),
-      updatedAt: daysAgoIso(1),
-    },
-    {
-      id: 'prod-cheddar',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-deli',
-      name: 'Aged Farmhouse Clothbound Cheddar',
-      sku: 'DEL-4024',
-      barcode: '0849102004024',
-      supplier: 'Alder Creek Creamery',
-      unit: 'wedges',
-      purchasePrice: 5.8,
-      sellingPrice: 11.5,
-      imageUrl: PRODUCT_IMAGES.cheese,
-      createdAt: daysAgoIso(60),
-      updatedAt: daysAgoIso(4),
-    },
-    {
-      id: 'prod-kefir',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-dairy',
-      name: 'Cultured Grass-Fed Plain Kefir',
-      sku: 'DRY-1104',
-      barcode: '0849102001104',
-      supplier: 'Meadowbrook Creamery',
-      unit: 'bottles',
-      purchasePrice: 3.25,
-      sellingPrice: 6.2,
-      imageUrl: PRODUCT_IMAGES.milk,
-      createdAt: daysAgoIso(30),
-      updatedAt: daysAgoIso(2),
-    },
-    {
-      id: 'prod-rye-boule',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-bakery',
-      name: 'Seeded Dark Rye Boule',
-      sku: 'BKR-2055',
-      barcode: '0849102002055',
-      supplier: 'Hearthstone Mill Bakery',
-      unit: 'loaves',
-      purchasePrice: 3.7,
-      sellingPrice: 7.8,
-      imageUrl: PRODUCT_IMAGES.sourdough,
-      createdAt: daysAgoIso(28),
-      updatedAt: daysAgoIso(1),
-    },
-    {
-      id: 'prod-greens',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-produce',
-      name: 'Hydroponic Baby Kale & Arugula Mix',
-      sku: 'PRD-5012',
-      barcode: '0849102005012',
-      supplier: 'Willamette Valley Greens',
-      unit: 'packs',
-      purchasePrice: 2.3,
-      sellingPrice: 4.95,
-      imageUrl: PRODUCT_IMAGES.juice,
-      createdAt: daysAgoIso(25),
-      updatedAt: daysAgoIso(2),
-    },
-    {
-      id: 'prod-brie',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-deli',
-      name: 'Triple-Cream Soft Ripened Brie',
-      sku: 'DEL-4061',
-      barcode: '0849102004061',
-      supplier: 'Alder Creek Creamery',
-      unit: 'wheels',
-      purchasePrice: 5.2,
-      sellingPrice: 10.4,
-      imageUrl: PRODUCT_IMAGES.cheese,
-      createdAt: daysAgoIso(22),
-      updatedAt: daysAgoIso(3),
-    },
-    {
-      id: 'prod-granola',
-      storeId: DEMO_STORE_ID,
-      categoryId: 'cat-pantry',
-      name: 'Maple Buckwheat Toasted Granola',
-      sku: 'PNT-6008',
-      barcode: '0849102006008',
-      supplier: 'Northwood Roasters',
-      unit: 'bags',
-      purchasePrice: 4.6,
-      sellingPrice: 9.2,
-      imageUrl: PRODUCT_IMAGES.sourdough,
-      createdAt: daysAgoIso(50),
-      updatedAt: daysAgoIso(5),
-    },
-  ];
-
-  // Dynamic calendar dates anchored to today so every expiry filter band has real live records
-  const batches: InventoryBatch[] = [
-    {
-      id: 'batch-1',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-greens',
-      batchNumber: 'LOT-PR-881',
-      quantity: 9,
-      initialQuantity: 24,
-      receivedDate: addDaysToDateString(referenceDate, -8),
-      expiryDate: addDaysToDateString(referenceDate, -1), // Expired yesterday
-      status: 'active',
-    },
-    {
-      id: 'batch-2',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-sourdough',
-      batchNumber: 'LOT-BK-412',
-      quantity: 14,
-      initialQuantity: 32,
-      receivedDate: addDaysToDateString(referenceDate, -3),
-      expiryDate: addDaysToDateString(referenceDate, 0), // Expiring today
-      status: 'active',
-    },
-    {
-      id: 'batch-3',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-milk',
-      batchNumber: 'LOT-DR-904',
-      quantity: 28,
-      initialQuantity: 48,
-      receivedDate: addDaysToDateString(referenceDate, -9),
-      expiryDate: addDaysToDateString(referenceDate, 2), // Critical: 2 days
-      status: 'active',
-    },
-    {
-      id: 'batch-4',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-juice',
-      batchNumber: 'LOT-BV-318',
-      quantity: 22,
-      initialQuantity: 36,
-      receivedDate: addDaysToDateString(referenceDate, -6),
-      expiryDate: addDaysToDateString(referenceDate, 3), // Critical: 3 days
-      status: 'active',
-    },
-    {
-      id: 'batch-5',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-yogurt',
-      batchNumber: 'LOT-DR-919',
-      quantity: 34,
-      initialQuantity: 42,
-      receivedDate: addDaysToDateString(referenceDate, -7),
-      expiryDate: addDaysToDateString(referenceDate, 5), // High: 5 days
-      status: 'active',
-    },
-    {
-      id: 'batch-6',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-rye-boule',
-      batchNumber: 'LOT-BK-420',
-      quantity: 16,
-      initialQuantity: 20,
-      receivedDate: addDaysToDateString(referenceDate, -1),
-      expiryDate: addDaysToDateString(referenceDate, 2), // Critical: 2 days
-      status: 'active',
-    },
-    {
-      id: 'batch-7',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-brie',
-      batchNumber: 'LOT-DL-210',
-      quantity: 18,
-      initialQuantity: 24,
-      receivedDate: addDaysToDateString(referenceDate, -12),
-      expiryDate: addDaysToDateString(referenceDate, 6), // High: 6 days
-      status: 'active',
-    },
-    {
-      id: 'batch-8',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-kefir',
-      batchNumber: 'LOT-DR-928',
-      quantity: 30,
-      initialQuantity: 36,
-      receivedDate: addDaysToDateString(referenceDate, -4),
-      expiryDate: addDaysToDateString(referenceDate, 11), // Moderate: 11 days
-      status: 'active',
-    },
-    {
-      id: 'batch-9',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-cheddar',
-      batchNumber: 'LOT-DL-225',
-      quantity: 26,
-      initialQuantity: 30,
-      receivedDate: addDaysToDateString(referenceDate, -10),
-      expiryDate: addDaysToDateString(referenceDate, 14), // Moderate: 14 days
-      status: 'active',
-    },
-    {
-      id: 'batch-10',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-milk',
-      batchNumber: 'LOT-DR-950',
-      quantity: 44,
-      initialQuantity: 44,
-      receivedDate: addDaysToDateString(referenceDate, -1),
-      expiryDate: addDaysToDateString(referenceDate, 18), // Healthy: 18 days
-      status: 'active',
-    },
-    {
-      id: 'batch-11',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-granola',
-      batchNumber: 'LOT-PN-109',
-      quantity: 52,
-      initialQuantity: 60,
-      receivedDate: addDaysToDateString(referenceDate, -14),
-      expiryDate: addDaysToDateString(referenceDate, 38), // Healthy: 38 days
-      status: 'active',
-    },
-    {
-      id: 'batch-12',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-cheddar',
-      batchNumber: 'LOT-DL-240',
-      quantity: 20,
-      initialQuantity: 20,
-      receivedDate: addDaysToDateString(referenceDate, -2),
-      expiryDate: addDaysToDateString(referenceDate, 27), // Healthy: 27 days
-      status: 'active',
-    },
-  ];
-
-  // Generate transparent rule-based sample recommendations across all 4 workflow states
-  const prodMap = new Map(products.map((p) => [p.id, p]));
-  const batchMap = new Map(batches.map((b) => [b.id, b]));
-
-  const buildSeedRec = (
-    id: string,
-    batchId: string,
-    status: DiscountRecommendation['status'],
-    extra: Partial<DiscountRecommendation> = {}
-  ): DiscountRecommendation => {
-    const batch = batchMap.get(batchId)!;
-    const product = prodMap.get(batch.productId)!;
-    const daysRemaining = calculateDaysRemaining(batch.expiryDate, referenceDate);
-    const proposal = computeSmartDiscountProposal(
-      product,
-      batch,
-      daysRemaining,
-      DEFAULT_THRESHOLDS,
-      DEFAULT_DISCOUNT_RULES
-    );
-    return {
-      id,
-      storeId: DEMO_STORE_ID,
-      batchId: batch.id,
-      productId: product.id,
-      originalPrice: product.sellingPrice,
-      recommendedDiscountPct: proposal.recommendedDiscountPct,
-      proposedPrice: proposal.proposedPrice,
-      availableQuantityAtCreation: batch.quantity,
-      daysRemainingAtCreation: daysRemaining,
-      explanation: proposal.explanation,
-      status,
-      createdAt: daysAgoIso(1),
-      updatedAt: nowIso,
-      ...extra,
-    };
-  };
-
-  const recommendations: DiscountRecommendation[] = [
-    // Pending owner review (Recommended)
-    buildSeedRec('rec-milk-crit', 'batch-3', 'recommended'),
-    buildSeedRec('rec-yogurt-high', 'batch-5', 'recommended'),
-    // Approved by owner, ready to publish
-    buildSeedRec('rec-sourdough-today', 'batch-2', 'approved', {
-      approvedBy: 'Clara Vance',
-      approvedAt: daysAgoIso(0.2),
-      offerChannel: 'In-Store Shelf Tag & POS',
-    }),
-    // Explicitly approved and published
-    buildSeedRec('rec-juice-pub', 'batch-4', 'published', {
-      approvedBy: 'Clara Vance',
-      approvedAt: daysAgoIso(1.5),
-      publishedBy: 'Clara Vance',
-      publishedAt: daysAgoIso(1.4),
-      offerChannel: 'In-Store Shelf Tag, POS & Local App',
-    }),
-    buildSeedRec('rec-brie-pub', 'batch-7', 'published', {
-      approvedBy: 'Clara Vance',
-      approvedAt: daysAgoIso(2),
-      publishedBy: 'Clara Vance',
-      publishedAt: daysAgoIso(1.9),
-      offerChannel: 'Deli Counter Feature & POS',
-    }),
-    // Historical rejected recommendation
-    buildSeedRec('rec-kefir-rej', 'batch-8', 'rejected', {
-      rejectedBy: 'Clara Vance',
-      rejectedAt: daysAgoIso(2.5),
-      rejectionReason: 'Weekend foot traffic expected to clear batch at full price.',
-    }),
-  ];
-
-  // Realistic sales records clearly distinguishing actual recovered revenue vs estimated loss avoided
-  const sales: SalesRecord[] = [
-    {
-      id: 'sale-101',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-juice',
-      batchId: 'batch-4',
-      recommendationId: 'rec-juice-pub',
-      quantitySold: 14,
-      originalUnitPrice: 8.5,
-      soldUnitPrice: 5.95,
-      revenue: 83.3,
-      estimatedLossAvoided: 119.0,
-      isDiscounted: true,
-      recordedBy: 'Marcus Reid',
-      soldAt: daysAgoIso(0.8),
-    },
-    {
-      id: 'sale-102',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-brie',
-      batchId: 'batch-7',
-      recommendationId: 'rec-brie-pub',
-      quantitySold: 6,
-      originalUnitPrice: 10.4,
-      soldUnitPrice: 8.32,
-      revenue: 49.92,
-      estimatedLossAvoided: 62.4,
-      isDiscounted: true,
-      recordedBy: 'Clara Vance',
-      soldAt: daysAgoIso(1.2),
-    },
-    {
-      id: 'sale-103',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-sourdough',
-      batchId: 'batch-2',
-      quantitySold: 18,
-      originalUnitPrice: 7.25,
-      soldUnitPrice: 5.08,
-      revenue: 91.44,
-      estimatedLossAvoided: 130.5,
-      isDiscounted: true,
-      recordedBy: 'Elena Sato',
-      soldAt: daysAgoIso(2.1),
-    },
-    {
-      id: 'sale-104',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-milk',
-      batchId: 'batch-3',
-      quantitySold: 20,
-      originalUnitPrice: 5.5,
-      soldUnitPrice: 3.85,
-      revenue: 77.0,
-      estimatedLossAvoided: 110.0,
-      isDiscounted: true,
-      recordedBy: 'Marcus Reid',
-      soldAt: daysAgoIso(4.5),
-    },
-    {
-      id: 'sale-105',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-yogurt',
-      batchId: 'batch-5',
-      quantitySold: 8,
-      originalUnitPrice: 6.8,
-      soldUnitPrice: 6.8,
-      revenue: 54.4,
-      estimatedLossAvoided: 0,
-      isDiscounted: false,
-      recordedBy: 'Elena Sato',
-      soldAt: daysAgoIso(1.5),
-    },
-    {
-      id: 'sale-106',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-cheddar',
-      batchId: 'batch-9',
-      quantitySold: 12,
-      originalUnitPrice: 11.5,
-      soldUnitPrice: 9.2,
-      revenue: 110.4,
-      estimatedLossAvoided: 138.0,
-      isDiscounted: true,
-      recordedBy: 'Clara Vance',
-      soldAt: daysAgoIso(6.2),
-    },
-    {
-      id: 'sale-107',
-      storeId: DEMO_STORE_ID,
-      productId: 'prod-granola',
-      batchId: 'batch-11',
-      quantitySold: 8,
-      originalUnitPrice: 9.2,
-      soldUnitPrice: 9.2,
-      revenue: 73.6,
-      estimatedLossAvoided: 0,
-      isDiscounted: false,
-      recordedBy: 'Elena Sato',
-      soldAt: daysAgoIso(3.4),
-    },
-  ];
-
-  const movements: StockMovement[] = [
-    {
-      id: 'mov-1',
-      storeId: DEMO_STORE_ID,
-      batchId: 'batch-10',
-      productId: 'prod-milk',
-      type: 'restock',
-      quantityDelta: 44,
-      reason: 'Scheduled delivery from Meadowbrook Creamery',
-      performedBy: 'Marcus Reid',
-      createdAt: daysAgoIso(1),
-    },
-    {
-      id: 'mov-2',
-      storeId: DEMO_STORE_ID,
-      batchId: 'batch-4',
-      productId: 'prod-juice',
-      type: 'discount_sale',
-      quantityDelta: -14,
-      reason: 'Sold under published 30% expiry clearance offer',
-      performedBy: 'Marcus Reid',
-      createdAt: daysAgoIso(0.8),
-    },
-    {
-      id: 'mov-3',
-      storeId: DEMO_STORE_ID,
-      batchId: 'batch-7',
-      productId: 'prod-brie',
-      type: 'discount_sale',
-      quantityDelta: -6,
-      reason: 'Deli counter 20% markdown sell-through',
-      performedBy: 'Clara Vance',
-      createdAt: daysAgoIso(1.2),
-    },
-    {
-      id: 'mov-4',
-      storeId: DEMO_STORE_ID,
-      batchId: 'batch-1',
-      productId: 'prod-greens',
-      type: 'spoilage',
-      quantityDelta: -4,
-      reason: 'Removed damaged clamshells during morning walk',
-      performedBy: 'Elena Sato',
-      createdAt: daysAgoIso(1.6),
-    },
-    {
-      id: 'mov-5',
-      storeId: DEMO_STORE_ID,
-      batchId: 'batch-2',
-      productId: 'prod-sourdough',
-      type: 'sale',
-      quantityDelta: -18,
-      reason: 'Daily bakery register checkout',
-      performedBy: 'Elena Sato',
-      createdAt: daysAgoIso(2.1),
-    },
-  ];
-
-  const notifications: NotificationItem[] = [
-    {
-      id: 'notif-1',
-      storeId: DEMO_STORE_ID,
-      title: 'Expired batch requires removal',
-      message: 'Hydroponic Baby Kale (LOT-PR-881) passed expiry with 9 packs remaining.',
-      severity: 'critical',
-      read: false,
-      createdAt: daysAgoIso(0.1),
-      actionSection: 'expiry',
-    },
-    {
-      id: 'notif-2',
-      storeId: DEMO_STORE_ID,
-      title: '2 smart discount proposals awaiting owner approval',
-      message: 'Organic Whole Milk (35%) and Terra Greek Yogurt (25%) require explicit review.',
-      severity: 'warning',
-      read: false,
-      createdAt: daysAgoIso(0.3),
-      actionSection: 'discounts',
-    },
-    {
-      id: 'notif-3',
-      storeId: DEMO_STORE_ID,
-      title: 'Approved offer ready to publish',
-      message: 'Country Heritage Sourdough Loaf (30% off) is approved and waiting to go live.',
-      severity: 'info',
-      read: false,
-      createdAt: daysAgoIso(0.5),
-      actionSection: 'discounts',
-    },
-    {
-      id: 'notif-4',
-      storeId: DEMO_STORE_ID,
-      title: 'Discounted batch recovery recorded',
-      message: '14 bottles of Botanical Green Juice sold under published offer ($83.30 recovered).',
-      severity: 'success',
-      read: true,
-      createdAt: daysAgoIso(0.8),
-      actionSection: 'sales',
-    },
-  ];
-
-  return {
-    stores: [store],
-    users,
-    settings,
-    categories,
-    products,
-    batches,
-    movements,
-    recommendations,
-    sales,
-    notifications,
-  };
-}
-
-export class InventoryStore {
-  private db: RelationalDatabase;
-  private sessions = new Map<string, { userId: string; storeId: string; createdAt: number }>();
+export class LaunchpadStore {
+  private workspace!: Workspace;
+  private settings!: LaunchSettings;
+  private users: StoredUser[] = [];
+  private sessions = new Map<string, string>();
+  private categories: Category[] = [];
+  private products: LaunchProduct[] = [];
+  private investments: InvestmentOffer[] = [];
+  private activities: ActivityLog[] = [];
+  private notifications: NotificationItem[] = [];
 
   constructor() {
-    this.db = createSeedDatabase(new Date());
+    this.seedDemoData();
   }
 
-  resetDemoData(): void {
-    this.db = createSeedDatabase(new Date());
+  public resetDemoData(): void {
+    this.sessions.clear();
+    this.seedDemoData();
   }
 
-  createSession(user: StoredUser): string {
-    const token = crypto.randomBytes(32).toString('hex');
-    this.sessions.set(token, {
-      userId: user.id,
-      storeId: user.storeId,
-      createdAt: Date.now(),
-    });
-    return token;
+  private seedDemoData(): void {
+    const today = new Date();
+    const daysAgoIso = (days: number) =>
+      new Date(today.getTime() - days * 86_400_000).toISOString();
+
+    this.workspace = {
+      id: 'ws-shelfmark-launch',
+      name: 'Vanta Hardware Studio',
+      location: 'San Francisco, CA — Sample Launchpad',
+      currency: 'USD',
+    };
+
+    this.settings = {
+      defaultMinTicket: 1000,
+      closingSoonPctThreshold: 75,
+      maxOversubscriptionPct: 120,
+      autoCloseAtTarget: false,
+    };
+
+    // Strictly 2 Roles: Owner and Investor
+    const ownerPwd = hashPassword('owner1234');
+    const investorPwd = hashPassword('investor1234');
+
+    this.users = [
+      {
+        id: 'usr-owner',
+        workspaceId: this.workspace.id,
+        name: 'Clara Vance',
+        email: 'clara@shelfmark.demo',
+        role: 'owner',
+        title: 'Product Launch Owner',
+        organization: 'Vanta Hardware Studio',
+        passwordHash: ownerPwd.hash,
+        passwordSalt: ownerPwd.salt,
+      },
+      {
+        id: 'usr-investor',
+        workspaceId: this.workspace.id,
+        name: 'Marcus Reid',
+        email: 'marcus@shelfmark.demo',
+        role: 'investor',
+        title: 'Lead Hardware Investor',
+        organization: 'Northstar Seed Capital',
+        passwordHash: investorPwd.hash,
+        passwordSalt: investorPwd.salt,
+      },
+    ];
+
+    this.categories = [
+      { id: 'cat-tv', name: 'Smart TVs & Displays' },
+      { id: 'cat-monitors', name: 'Pro Monitors' },
+      { id: 'cat-audio', name: 'Audio & Acoustics' },
+      { id: 'cat-smarthome', name: 'Smart Home Tech' },
+      { id: 'cat-computing', name: 'Computing Gear' },
+    ];
+
+    this.products = [
+      {
+        id: 'prod-oled-tv',
+        name: 'Lumina 65" 4K OLED Smart TV',
+        sku: 'TV-6501',
+        categoryId: 'cat-tv',
+        manufacturer: 'Lumina Display Labs',
+        tagline: 'Ultra-thin frameless 120Hz OLED flagship television with zero-gap wall mount.',
+        specs: '65" 4K 120Hz OLED · Dolby Vision IQ · 4× HDMI 2.1 · Brushed Anodized Stand',
+        manufacturingCost: 780,
+        retailPrice: 1499,
+        plannedUnits: 1200,
+        fundingTarget: 250000,
+        minTicket: 5000,
+        equityOfferedPct: 12,
+        projectedRoiPct: 24,
+        launchDate: addDaysToDateString(today, -12),
+        fundingDeadline: addDaysToDateString(today, 18),
+        imageUrl: '/src/assets/images/launch_oled_tv_1796144742793.jpg',
+        createdAt: daysAgoIso(12),
+      },
+      {
+        id: 'prod-studio-monitor',
+        name: 'ApexView 32" 6K Studio Monitor',
+        sku: 'MON-3204',
+        categoryId: 'cat-monitors',
+        manufacturer: 'Apex Optics Corp',
+        tagline: 'Reference-grade 6K IPS Black workstation monitor for filmmakers and designers.',
+        specs: '32" 6016×3384 6K · 99% DCI-P3 · Thunderbolt 4 96W PD · CNC Aluminum Body',
+        manufacturingCost: 590,
+        retailPrice: 1199,
+        plannedUnits: 950,
+        fundingTarget: 180000,
+        minTicket: 2500,
+        equityOfferedPct: 10,
+        projectedRoiPct: 22,
+        launchDate: addDaysToDateString(today, -9),
+        fundingDeadline: addDaysToDateString(today, 24),
+        imageUrl: '/src/assets/images/launch_studio_monitor_1796144744070.jpg',
+        createdAt: daysAgoIso(9),
+      },
+      {
+        id: 'prod-gaming-monitor',
+        name: 'UltraCurve 49" Dual-QHD Pro Monitor',
+        sku: 'MON-4910',
+        categoryId: 'cat-monitors',
+        manufacturer: 'Apex Optics Corp',
+        tagline: 'Super-ultrawide 240Hz QD-OLED productivity and simulation monitor.',
+        specs: '49" 5120×1440 240Hz · 0.03ms GTG · Built-in KVM Switch · HDR1000',
+        manufacturingCost: 510,
+        retailPrice: 1049,
+        plannedUnits: 800,
+        fundingTarget: 160000,
+        minTicket: 2500,
+        equityOfferedPct: 9,
+        projectedRoiPct: 21,
+        launchDate: addDaysToDateString(today, -20),
+        fundingDeadline: addDaysToDateString(today, 10),
+        imageUrl: '/src/assets/images/launch_studio_monitor_1796144744070.jpg',
+        createdAt: daysAgoIso(20),
+      },
+      {
+        id: 'prod-laser-projector',
+        name: 'CineBeam 4K Short-Throw Laser Projector',
+        sku: 'TV-4120',
+        categoryId: 'cat-tv',
+        manufacturer: 'Lumina Display Labs',
+        tagline: 'Tri-laser ultra-short-throw cinema projector casting 130" from 10 inches away.',
+        specs: '4K Tri-Laser 3200 ANSI Lumens · Integrated 40W Acoustic Array · Wi-Fi 6E',
+        manufacturingCost: 940,
+        retailPrice: 1899,
+        plannedUnits: 700,
+        fundingTarget: 300000,
+        minTicket: 5000,
+        equityOfferedPct: 14,
+        projectedRoiPct: 26,
+        launchDate: addDaysToDateString(today, -6),
+        fundingDeadline: addDaysToDateString(today, 32),
+        imageUrl: '/src/assets/images/launch_laser_projector_1796144908739.jpg',
+        createdAt: daysAgoIso(6),
+      },
+      {
+        id: 'prod-anc-headphones',
+        name: 'Aether Pro Spatial ANC Headphones',
+        sku: 'AUD-2108',
+        categoryId: 'cat-audio',
+        manufacturer: 'Aether Acoustics',
+        tagline: 'Titanium-frame studio headphones with lossless USB-C audio and 48h battery.',
+        specs: '45mm Beryllium Drivers · Adaptive -48dB ANC · Lossless USB-C & aptX Adaptive',
+        manufacturingCost: 145,
+        retailPrice: 399,
+        plannedUnits: 2500,
+        fundingTarget: 120000,
+        minTicket: 1000,
+        equityOfferedPct: 8,
+        projectedRoiPct: 28,
+        launchDate: addDaysToDateString(today, -14),
+        fundingDeadline: addDaysToDateString(today, 14),
+        imageUrl: '/src/assets/images/launch_anc_headphones_1796144746486.jpg',
+        createdAt: daysAgoIso(14),
+      },
+      {
+        id: 'prod-soundbar',
+        name: 'Sonosfera Dolby Atmos Soundbar System',
+        sku: 'AUD-5502',
+        categoryId: 'cat-audio',
+        manufacturer: 'Aether Acoustics',
+        tagline: 'Architectural 11-driver spatial soundbar engineered for minimalist living rooms.',
+        specs: '7.1.2 Dolby Atmos · Room-Calibration Mic · HDMI eARC · AirPlay 2',
+        manufacturingCost: 290,
+        retailPrice: 699,
+        plannedUnits: 1400,
+        fundingTarget: 140000,
+        minTicket: 2000,
+        equityOfferedPct: 9,
+        projectedRoiPct: 23,
+        launchDate: addDaysToDateString(today, -5),
+        fundingDeadline: addDaysToDateString(today, 35),
+        imageUrl: '/src/assets/images/launch_laser_projector_1796144908739.jpg',
+        createdAt: daysAgoIso(5),
+      },
+      {
+        id: 'prod-climate-hub',
+        name: 'HaloSense AI Smart Air & Climate Hub',
+        sku: 'SMH-3088',
+        categoryId: 'cat-smarthome',
+        manufacturer: 'Halo Home Systems',
+        tagline: 'Whisper-quiet HEPA-14 air purifier with Matter-native indoor climate sensing.',
+        specs: 'HEPA-14 + Carbon Stage · Matter / Thread · PM2.5/VOC/CO2 Sensors · 19dB Night Mode',
+        manufacturingCost: 128,
+        retailPrice: 329,
+        plannedUnits: 2200,
+        fundingTarget: 110000,
+        minTicket: 1000,
+        equityOfferedPct: 10,
+        projectedRoiPct: 25,
+        launchDate: addDaysToDateString(today, -8),
+        fundingDeadline: addDaysToDateString(today, 28),
+        imageUrl: '/src/assets/images/launch_smart_hub_1796144909819.jpg',
+        createdAt: daysAgoIso(8),
+      },
+      {
+        id: 'prod-workstation-kit',
+        name: 'KeyCraft Aluminum Wireless Workstation Kit',
+        sku: 'CMP-1940',
+        categoryId: 'cat-computing',
+        manufacturer: 'KeyCraft Industrial',
+        tagline: 'Low-profile CNC aluminum mechanical keyboard with multi-host tactile switching.',
+        specs: '6063 CNC Aluminum · Hot-Swap Tactile Switches · 2.4GHz + BT 5.3 · 180h Battery',
+        manufacturingCost: 92,
+        retailPrice: 249,
+        plannedUnits: 3000,
+        fundingTarget: 90000,
+        minTicket: 1000,
+        equityOfferedPct: 7.5,
+        projectedRoiPct: 22,
+        launchDate: addDaysToDateString(today, -18),
+        fundingDeadline: addDaysToDateString(today, 7),
+        imageUrl: '/src/assets/images/launch_smart_hub_1796144909819.jpg',
+        createdAt: daysAgoIso(18),
+      },
+    ];
+
+    this.investments = [
+      // Approved capital tranches (drive live product raised totals)
+      {
+        id: 'inv-101',
+        productId: 'prod-oled-tv',
+        investorId: 'usr-investor',
+        investorName: 'Marcus Reid',
+        investorOrg: 'Northstar Seed Capital',
+        amount: 115000,
+        instrument: 'equity',
+        estimatedSharePct: calculateEstimatedShare(115000, 250000, 12),
+        projectedAnnualReturn: calculateProjectedReturn(115000, 24),
+        note: 'Anchor equity tranche for initial 65" OLED panel tooling run.',
+        status: 'approved',
+        createdAt: daysAgoIso(10),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(9),
+      },
+      {
+        id: 'inv-102',
+        productId: 'prod-oled-tv',
+        investorId: 'ext-inv-2',
+        investorName: 'Priya Nair',
+        investorOrg: 'Meridian Consumer Ventures',
+        amount: 80000,
+        instrument: 'revenue_share',
+        estimatedSharePct: calculateEstimatedShare(80000, 250000, 12),
+        projectedAnnualReturn: calculateProjectedReturn(80000, 24),
+        note: 'Co-investment allocation alongside Northstar Seed.',
+        status: 'approved',
+        createdAt: daysAgoIso(7),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(6),
+      },
+      {
+        id: 'inv-103',
+        productId: 'prod-studio-monitor',
+        investorId: 'usr-investor',
+        investorName: 'Marcus Reid',
+        investorOrg: 'Northstar Seed Capital',
+        amount: 82000,
+        instrument: 'equity',
+        estimatedSharePct: calculateEstimatedShare(82000, 180000, 10),
+        projectedAnnualReturn: calculateProjectedReturn(82000, 22),
+        note: 'Backing 6K studio monitor launch batch for creative agencies.',
+        status: 'approved',
+        createdAt: daysAgoIso(8),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(7),
+      },
+      {
+        id: 'inv-104',
+        productId: 'prod-studio-monitor',
+        investorId: 'ext-inv-3',
+        investorName: 'Daniel Okafor',
+        investorOrg: 'Foundry Hardware Syndicate',
+        amount: 60000,
+        instrument: 'preorder_batch',
+        estimatedSharePct: calculateEstimatedShare(60000, 180000, 10),
+        projectedAnnualReturn: calculateProjectedReturn(60000, 22),
+        note: 'Inventory financing for first 500 retail demo units.',
+        status: 'approved',
+        createdAt: daysAgoIso(5),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(5),
+      },
+      {
+        id: 'inv-105',
+        productId: 'prod-gaming-monitor',
+        investorId: 'ext-inv-2',
+        investorName: 'Priya Nair',
+        investorOrg: 'Meridian Consumer Ventures',
+        amount: 160000,
+        instrument: 'equity',
+        estimatedSharePct: calculateEstimatedShare(160000, 160000, 9),
+        projectedAnnualReturn: calculateProjectedReturn(160000, 21),
+        note: 'Full round commitment closing 49" Dual-QHD launch.',
+        status: 'approved',
+        createdAt: daysAgoIso(14),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(13),
+      },
+      {
+        id: 'inv-106',
+        productId: 'prod-laser-projector',
+        investorId: 'ext-inv-4',
+        investorName: 'Hannah Lindqvist',
+        investorOrg: 'Nordic Industrial Capital',
+        amount: 168000,
+        instrument: 'equity',
+        estimatedSharePct: calculateEstimatedShare(168000, 300000, 14),
+        projectedAnnualReturn: calculateProjectedReturn(168000, 26),
+        note: 'Lead optical supply-chain funding tranche.',
+        status: 'approved',
+        createdAt: daysAgoIso(4),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(3),
+      },
+      {
+        id: 'inv-107',
+        productId: 'prod-anc-headphones',
+        investorId: 'usr-investor',
+        investorName: 'Marcus Reid',
+        investorOrg: 'Northstar Seed Capital',
+        amount: 98500,
+        instrument: 'revenue_share',
+        estimatedSharePct: calculateEstimatedShare(98500, 120000, 8),
+        projectedAnnualReturn: calculateProjectedReturn(98500, 28),
+        note: 'Strong 63% gross margin profile across initial headphone batch.',
+        status: 'approved',
+        createdAt: daysAgoIso(9),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(8),
+      },
+      {
+        id: 'inv-108',
+        productId: 'prod-soundbar',
+        investorId: 'ext-inv-3',
+        investorName: 'Daniel Okafor',
+        investorOrg: 'Foundry Hardware Syndicate',
+        amount: 74000,
+        instrument: 'revenue_share',
+        estimatedSharePct: calculateEstimatedShare(74000, 140000, 9),
+        projectedAnnualReturn: calculateProjectedReturn(74000, 23),
+        note: 'Initial acoustics tooling and Dolby certification funding.',
+        status: 'approved',
+        createdAt: daysAgoIso(3),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(2),
+      },
+      {
+        id: 'inv-109',
+        productId: 'prod-climate-hub',
+        investorId: 'ext-inv-4',
+        investorName: 'Hannah Lindqvist',
+        investorOrg: 'Nordic Industrial Capital',
+        amount: 62000,
+        instrument: 'equity',
+        estimatedSharePct: calculateEstimatedShare(62000, 110000, 10),
+        projectedAnnualReturn: calculateProjectedReturn(62000, 25),
+        note: 'Matter-certified smart home hardware allocation.',
+        status: 'approved',
+        createdAt: daysAgoIso(5),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(4),
+      },
+      {
+        id: 'inv-110',
+        productId: 'prod-workstation-kit',
+        investorId: 'usr-investor',
+        investorName: 'Marcus Reid',
+        investorOrg: 'Northstar Seed Capital',
+        amount: 90000,
+        instrument: 'preorder_batch',
+        estimatedSharePct: calculateEstimatedShare(90000, 90000, 7.5),
+        projectedAnnualReturn: calculateProjectedReturn(90000, 22),
+        note: 'Completed 100% of first CNC aluminum keyboard batch funding.',
+        status: 'approved',
+        createdAt: daysAgoIso(12),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(11),
+      },
+      // Pending Investment Offers awaiting explicit Owner review
+      {
+        id: 'inv-201',
+        productId: 'prod-oled-tv',
+        investorId: 'usr-investor',
+        investorName: 'Marcus Reid',
+        investorOrg: 'Northstar Seed Capital',
+        amount: 35000,
+        instrument: 'equity',
+        estimatedSharePct: calculateEstimatedShare(35000, 250000, 12),
+        projectedAnnualReturn: calculateProjectedReturn(35000, 24),
+        note: 'Follow-on check to bring Lumina 65" OLED TV to 92% funded.',
+        status: 'pending',
+        createdAt: daysAgoIso(1),
+      },
+      {
+        id: 'inv-202',
+        productId: 'prod-laser-projector',
+        investorId: 'ext-inv-2',
+        investorName: 'Priya Nair',
+        investorOrg: 'Meridian Consumer Ventures',
+        amount: 50000,
+        instrument: 'revenue_share',
+        estimatedSharePct: calculateEstimatedShare(50000, 300000, 14),
+        projectedAnnualReturn: calculateProjectedReturn(50000, 26),
+        note: 'Committed to Q1 retail distribution rollout for CineBeam 4K.',
+        status: 'pending',
+        createdAt: daysAgoIso(1),
+      },
+      {
+        id: 'inv-203',
+        productId: 'prod-anc-headphones',
+        investorId: 'ext-inv-3',
+        investorName: 'Daniel Okafor',
+        investorOrg: 'Foundry Hardware Syndicate',
+        amount: 21500,
+        instrument: 'preorder_batch',
+        estimatedSharePct: calculateEstimatedShare(21500, 120000, 8),
+        projectedAnnualReturn: calculateProjectedReturn(21500, 28),
+        note: 'Final closing ticket to complete Aether Pro ANC round.',
+        status: 'pending',
+        createdAt: daysAgoIso(0),
+      },
+      // Declined historical offer
+      {
+        id: 'inv-301',
+        productId: 'prod-soundbar',
+        investorId: 'ext-inv-5',
+        investorName: 'Apex Bridge Notes',
+        investorOrg: 'Short-Term Debt Desk',
+        amount: 15000,
+        instrument: 'preorder_batch',
+        estimatedSharePct: calculateEstimatedShare(15000, 140000, 9),
+        projectedAnnualReturn: calculateProjectedReturn(15000, 23),
+        note: 'Requested accelerated 45-day repayment schedule.',
+        status: 'declined',
+        createdAt: daysAgoIso(4),
+        reviewedBy: 'Clara Vance',
+        reviewedAt: daysAgoIso(3),
+        declineReason: 'Term sheet misaligned with hardware manufacturing lead time.',
+      },
+    ];
+
+    this.activities = [
+      {
+        id: 'act-1',
+        productId: 'prod-anc-headphones',
+        type: 'investment_submitted',
+        actorName: 'Daniel Okafor',
+        actorRole: 'investor',
+        summary: 'Submitted $21,500 closing offer for Aether Pro Spatial ANC Headphones',
+        amountDelta: 21500,
+        createdAt: daysAgoIso(0),
+      },
+      {
+        id: 'act-2',
+        productId: 'prod-oled-tv',
+        type: 'investment_submitted',
+        actorName: 'Marcus Reid',
+        actorRole: 'investor',
+        summary: 'Submitted $35,000 follow-on equity offer for Lumina 65" 4K OLED Smart TV',
+        amountDelta: 35000,
+        createdAt: daysAgoIso(1),
+      },
+      {
+        id: 'act-3',
+        productId: 'prod-soundbar',
+        type: 'investment_approved',
+        actorName: 'Clara Vance',
+        actorRole: 'owner',
+        summary: 'Approved $74,000 revenue-share tranche on Sonosfera Dolby Atmos Soundbar',
+        amountDelta: 74000,
+        createdAt: daysAgoIso(2),
+      },
+      {
+        id: 'act-4',
+        productId: 'prod-laser-projector',
+        type: 'investment_approved',
+        actorName: 'Clara Vance',
+        actorRole: 'owner',
+        summary: 'Approved $168,000 lead equity tranche on CineBeam 4K Laser Projector',
+        amountDelta: 168000,
+        createdAt: daysAgoIso(3),
+      },
+      {
+        id: 'act-5',
+        productId: 'prod-soundbar',
+        type: 'product_launched',
+        actorName: 'Clara Vance',
+        actorRole: 'owner',
+        summary: 'Launched Sonosfera Dolby Atmos Soundbar System ($140,000 target)',
+        createdAt: daysAgoIso(5),
+      },
+    ];
+
+    this.notifications = [
+      {
+        id: 'ntf-1',
+        severity: 'warning',
+        title: '3 investor commitments awaiting Owner approval',
+        message: '$106,500 in pending offers across OLED TV, Laser Projector, and ANC Headphones.',
+        createdAt: daysAgoIso(0),
+        read: false,
+        targetSection: 'investments',
+      },
+      {
+        id: 'ntf-2',
+        severity: 'info',
+        title: 'Lumina 65" 4K OLED Smart TV at 78% funded',
+        message: 'Approving Marcus Reid’s $35,000 offer brings this launch to 92% of target.',
+        createdAt: daysAgoIso(1),
+        read: false,
+        targetSection: 'products',
+      },
+      {
+        id: 'ntf-3',
+        severity: 'success',
+        title: 'UltraCurve 49" Monitor reached 100% funded',
+        message: '$160,000 target achieved via Meridian Consumer Ventures.',
+        createdAt: daysAgoIso(2),
+        read: false,
+        targetSection: 'portfolio',
+      },
+    ];
   }
 
-  getUserByToken(token: string): StoredUser | undefined {
-    const session = this.sessions.get(token);
-    if (!session) return undefined;
-    return this.db.users.find((u) => u.id === session.userId);
+  public getDemoUserByRole(role: UserRole): StoredUser {
+    const found = this.users.find((u) => u.role === role);
+    if (!found) {
+      throw new Error(`Demo user for role ${role} not found`);
+    }
+    return found;
   }
 
-  deleteSession(token: string): void {
-    this.sessions.delete(token);
+  public findUserByEmail(email: string): StoredUser | undefined {
+    const lower = email.trim().toLowerCase();
+    return this.users.find((u) => u.email.toLowerCase() === lower);
   }
 
-  findUserByEmail(email: string): StoredUser | undefined {
-    const normalized = email.trim().toLowerCase();
-    return this.db.users.find((u) => u.email.toLowerCase() === normalized);
-  }
-
-  getDemoUserByRole(role: UserRole): StoredUser {
-    const found = this.db.users.find((u) => u.storeId === DEMO_STORE_ID && u.role === role);
-    return found ?? this.db.users[0];
-  }
-
-  registerUser(input: {
+  public registerUser(input: {
     name: string;
     email: string;
     password: string;
     role: UserRole;
-    storeName?: string;
+    organization?: string;
   }): { user: StoredUser; token: string } {
-    const existing = this.findUserByEmail(input.email);
-    if (existing) {
+    if (this.findUserByEmail(input.email)) {
       throw new Error('An account with this email already exists.');
     }
-
-    const storeId = DEMO_STORE_ID;
     const { hash, salt } = hashPassword(input.password);
-    const titleByRole: Record<UserRole, string> = {
-      owner: 'Store Owner',
-      manager: 'Inventory Manager',
-      staff: 'Floor Associate',
-    };
-
     const user: StoredUser = {
-      id: `user-${crypto.randomUUID().slice(0, 8)}`,
-      storeId,
+      id: `usr-${crypto.randomUUID().slice(0, 8)}`,
+      workspaceId: this.workspace.id,
       name: input.name.trim(),
       email: input.email.trim().toLowerCase(),
       role: input.role,
-      title: titleByRole[input.role],
+      title: input.role === 'owner' ? 'Product Launch Owner' : 'Accredited Investor',
+      organization:
+        input.organization?.trim() ||
+        (input.role === 'owner' ? this.workspace.name : 'Independent Investor'),
       passwordHash: hash,
       passwordSalt: salt,
     };
-
-    this.db.users.push(user);
+    this.users.push(user);
     const token = this.createSession(user);
     return { user, token };
   }
 
-  getBootstrap(user: StoredUser): BootstrapPayload {
-    const storeId = user.storeId;
-    const store = this.db.stores.find((s) => s.id === storeId) ?? this.db.stores[0];
-    const settings =
-      this.db.settings.find((s) => s.storeId === storeId) ?? {
-        storeId,
-        thresholds: { ...DEFAULT_THRESHOLDS },
-        discountRules: { ...DEFAULT_DISCOUNT_RULES },
-        requireOwnerApproval: true,
-      };
+  public createSession(user: StoredUser): string {
+    const token = crypto.randomBytes(24).toString('hex');
+    this.sessions.set(token, user.id);
+    return token;
+  }
 
+  public deleteSession(token: string): void {
+    this.sessions.delete(token);
+  }
+
+  public getUserByToken(token: string): StoredUser | undefined {
+    const userId = this.sessions.get(token);
+    if (!userId) return undefined;
+    return this.users.find((u) => u.id === userId);
+  }
+
+  public getBootstrap(user: StoredUser): BootstrapPayload {
     return {
-      store,
       user: toPublicUser(user),
-      settings,
-      categories: this.db.categories.filter((c) => c.storeId === storeId),
-      products: this.db.products.filter((p) => p.storeId === storeId),
-      batches: this.db.batches.filter((b) => b.storeId === storeId),
-      movements: this.db.movements
-        .filter((m) => m.storeId === storeId)
-        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
-      recommendations: this.db.recommendations
-        .filter((r) => r.storeId === storeId)
-        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1)),
-      sales: this.db.sales
-        .filter((s) => s.storeId === storeId)
-        .sort((a, b) => (a.soldAt < b.soldAt ? 1 : -1)),
-      notifications: this.db.notifications
-        .filter((n) => n.storeId === storeId)
-        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)),
+      workspace: { ...this.workspace },
+      settings: { ...this.settings },
+      categories: [...this.categories],
+      products: [...this.products],
+      investments: [...this.investments],
+      activities: [...this.activities],
+      notifications: [...this.notifications],
     };
   }
 
-  getSettings(storeId: string): StoreSettings {
-    const existing = this.db.settings.find((s) => s.storeId === storeId);
-    if (existing) return existing;
-    const fallback: StoreSettings = {
-      storeId,
-      thresholds: { ...DEFAULT_THRESHOLDS },
-      discountRules: { ...DEFAULT_DISCOUNT_RULES },
-      requireOwnerApproval: true,
-    };
-    this.db.settings.push(fallback);
-    return fallback;
-  }
-
-  createProduct(
+  public createProduct(
     user: StoredUser,
     input: {
       name: string;
       sku: string;
-      barcode: string;
       categoryId: string;
-      supplier: string;
-      unit: string;
-      purchasePrice: number;
-      sellingPrice: number;
+      manufacturer: string;
+      tagline: string;
+      specs: string;
+      manufacturingCost: number;
+      retailPrice: number;
+      plannedUnits: number;
+      fundingTarget: number;
+      minTicket: number;
+      equityOfferedPct: number;
+      projectedRoiPct: number;
+      launchDate: string;
+      fundingDeadline: string;
       imageUrl?: string;
-      initialBatch?: {
-        batchNumber: string;
-        quantity: number;
-        expiryDate: string;
-      };
     }
-  ): { product: Product; batch?: InventoryBatch } {
-    const now = new Date().toISOString();
-    const product: Product = {
+  ): LaunchProduct {
+    if (this.products.some((p) => p.sku.toLowerCase() === input.sku.trim().toLowerCase())) {
+      throw new Error(`A launched product with SKU "${input.sku}" already exists.`);
+    }
+    const nowIso = new Date().toISOString();
+    const product: LaunchProduct = {
       id: `prod-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      categoryId: input.categoryId,
       name: input.name.trim(),
       sku: input.sku.trim().toUpperCase(),
-      barcode: input.barcode.trim(),
-      supplier: input.supplier.trim(),
-      unit: input.unit.trim() || 'units',
-      purchasePrice: Number(input.purchasePrice.toFixed(2)),
-      sellingPrice: Number(input.sellingPrice.toFixed(2)),
-      imageUrl: input.imageUrl?.trim() || undefined,
-      createdAt: now,
-      updatedAt: now,
+      categoryId: input.categoryId,
+      manufacturer: input.manufacturer.trim(),
+      tagline: input.tagline.trim(),
+      specs: input.specs.trim(),
+      manufacturingCost: input.manufacturingCost,
+      retailPrice: input.retailPrice,
+      plannedUnits: input.plannedUnits,
+      fundingTarget: input.fundingTarget,
+      minTicket: input.minTicket,
+      equityOfferedPct: input.equityOfferedPct,
+      projectedRoiPct: input.projectedRoiPct,
+      launchDate: input.launchDate || toDateOnlyString(new Date()),
+      fundingDeadline: input.fundingDeadline || addDaysToDateString(new Date(), 30),
+      imageUrl: input.imageUrl?.trim() || PRODUCT_IMAGE_PRESETS[0].url,
+      createdAt: nowIso,
     };
 
-    this.db.products.unshift(product);
+    this.products.unshift(product);
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
+      productId: product.id,
+      type: 'product_launched',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: `Launched ${product.name} ($${product.fundingTarget.toLocaleString()} target)`,
+      createdAt: nowIso,
+    });
+    this.notifications.unshift({
+      id: `ntf-${crypto.randomUUID().slice(0, 8)}`,
+      severity: 'success',
+      title: `New product launched: ${product.name}`,
+      message: `Open for investor commitments starting at $${product.minTicket.toLocaleString()}.`,
+      createdAt: nowIso,
+      read: false,
+      targetSection: 'products',
+    });
 
-    let batch: InventoryBatch | undefined;
-    if (input.initialBatch && input.initialBatch.quantity > 0) {
-      batch = this.createBatch(user, {
-        productId: product.id,
-        batchNumber: input.initialBatch.batchNumber,
-        quantity: input.initialBatch.quantity,
-        expiryDate: input.initialBatch.expiryDate,
-      });
-    }
-
-    return { product, batch };
+    return product;
   }
 
-  updateProduct(
+  public updateProduct(
     user: StoredUser,
     productId: string,
-    input: Partial<Omit<Product, 'id' | 'storeId' | 'createdAt'>>
-  ): Product {
-    const idx = this.db.products.findIndex((p) => p.id === productId && p.storeId === user.storeId);
+    patch: Partial<Omit<LaunchProduct, 'id' | 'createdAt'>>
+  ): LaunchProduct {
+    const idx = this.products.findIndex((p) => p.id === productId);
     if (idx === -1) throw new Error('Product not found.');
-    const current = this.db.products[idx];
-    const updated: Product = {
-      ...current,
-      ...input,
-      sku: input.sku ? input.sku.trim().toUpperCase() : current.sku,
-      name: input.name ? input.name.trim() : current.name,
-      purchasePrice:
-        input.purchasePrice !== undefined ? Number(input.purchasePrice.toFixed(2)) : current.purchasePrice,
-      sellingPrice:
-        input.sellingPrice !== undefined ? Number(input.sellingPrice.toFixed(2)) : current.sellingPrice,
-      updatedAt: new Date().toISOString(),
+    const existing = this.products[idx];
+    const updated: LaunchProduct = {
+      ...existing,
+      ...patch,
+      name: patch.name !== undefined ? patch.name.trim() : existing.name,
+      sku: patch.sku !== undefined ? patch.sku.trim().toUpperCase() : existing.sku,
+      manufacturer:
+        patch.manufacturer !== undefined ? patch.manufacturer.trim() : existing.manufacturer,
+      tagline: patch.tagline !== undefined ? patch.tagline.trim() : existing.tagline,
+      specs: patch.specs !== undefined ? patch.specs.trim() : existing.specs,
     };
-    this.db.products[idx] = updated;
+    this.products[idx] = updated;
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
+      productId: updated.id,
+      type: 'product_updated',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: `Updated launch terms for ${updated.name}`,
+      createdAt: new Date().toISOString(),
+    });
     return updated;
   }
 
-  deleteProduct(user: StoredUser, productId: string): void {
-    const exists = this.db.products.some((p) => p.id === productId && p.storeId === user.storeId);
-    if (!exists) throw new Error('Product not found.');
-    this.db.products = this.db.products.filter((p) => !(p.id === productId && p.storeId === user.storeId));
-    this.db.batches = this.db.batches.filter((b) => !(b.productId === productId && b.storeId === user.storeId));
-    this.db.recommendations = this.db.recommendations.filter(
-      (r) => !(r.productId === productId && r.storeId === user.storeId)
-    );
+  public deleteProduct(user: StoredUser, productId: string): void {
+    const existing = this.products.find((p) => p.id === productId);
+    if (!existing) throw new Error('Product not found.');
+    this.products = this.products.filter((p) => p.id !== productId);
+    this.investments = this.investments.filter((i) => i.productId !== productId);
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
+      type: 'product_updated',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: `Removed ${existing.name} (${existing.sku}) from active launches`,
+      createdAt: new Date().toISOString(),
+    });
   }
 
-  createBatch(
+  public submitInvestment(
     user: StoredUser,
     input: {
       productId: string;
-      batchNumber: string;
-      quantity: number;
-      expiryDate: string;
-      receivedDate?: string;
+      amount: number;
+      instrument: InvestmentInstrument;
+      note?: string;
     }
-  ): InventoryBatch {
-    const product = this.db.products.find((p) => p.id === input.productId && p.storeId === user.storeId);
-    if (!product) throw new Error('Product not found in this store.');
-
-    const now = new Date();
-    const batch: InventoryBatch = {
-      id: `batch-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      productId: product.id,
-      batchNumber: input.batchNumber.trim().toUpperCase(),
-      quantity: input.quantity,
-      initialQuantity: input.quantity,
-      receivedDate: input.receivedDate || addDaysToDateString(now, 0),
-      expiryDate: input.expiryDate,
-      status: 'active',
-    };
-    this.db.batches.unshift(batch);
-
-    this.db.movements.unshift({
-      id: `mov-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      batchId: batch.id,
-      productId: product.id,
-      type: 'restock',
-      quantityDelta: input.quantity,
-      reason: `Batch ${batch.batchNumber} received`,
-      performedBy: user.name,
-      createdAt: now.toISOString(),
-    });
-
-    return batch;
-  }
-
-  adjustBatchStock(
-    user: StoredUser,
-    batchId: string,
-    input: {
-      quantityDelta: number;
-      type: StockMovement['type'];
-      reason: string;
-    }
-  ): InventoryBatch {
-    const batch = this.db.batches.find((b) => b.id === batchId && b.storeId === user.storeId);
-    if (!batch) throw new Error('Inventory batch not found.');
-
-    const nextQty = batch.quantity + input.quantityDelta;
-    if (nextQty < 0) {
-      throw new Error('Stock quantity cannot be reduced below zero.');
-    }
-
-    batch.quantity = nextQty;
-    if (batch.quantity === 0 && batch.status === 'active') {
-      batch.status = 'depleted';
-    } else if (batch.quantity > 0 && batch.status === 'depleted') {
-      batch.status = 'active';
-    }
-
-    this.db.movements.unshift({
-      id: `mov-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      batchId: batch.id,
-      productId: batch.productId,
-      type: input.type,
-      quantityDelta: input.quantityDelta,
-      reason: input.reason.trim() || 'Manual stock adjustment',
-      performedBy: user.name,
-      createdAt: new Date().toISOString(),
-    });
-
-    return batch;
-  }
-
-  resolveBatch(user: StoredUser, batchId: string, note: string): InventoryBatch {
-    const batch = this.db.batches.find((b) => b.id === batchId && b.storeId === user.storeId);
-    if (!batch) throw new Error('Inventory batch not found.');
-
-    const previousQty = batch.quantity;
-    batch.status = 'resolved';
-    batch.resolutionNote = note.trim() || 'Marked resolved by team';
-    batch.resolvedAt = new Date().toISOString();
-    batch.quantity = 0;
-
-    if (previousQty > 0) {
-      this.db.movements.unshift({
-        id: `mov-${crypto.randomUUID().slice(0, 8)}`,
-        storeId: user.storeId,
-        batchId: batch.id,
-        productId: batch.productId,
-        type: 'adjustment',
-        quantityDelta: -previousQty,
-        reason: batch.resolutionNote,
-        performedBy: user.name,
-        createdAt: batch.resolvedAt,
-      });
-    }
-
-    return batch;
-  }
-
-  generateRecommendationForBatch(user: StoredUser, batchId: string): DiscountRecommendation {
-    const batch = this.db.batches.find((b) => b.id === batchId && b.storeId === user.storeId);
-    if (!batch) throw new Error('Inventory batch not found.');
-    const product = this.db.products.find((p) => p.id === batch.productId && p.storeId === user.storeId);
+  ): InvestmentOffer {
+    const product = this.products.find((p) => p.id === input.productId);
     if (!product) throw new Error('Product not found.');
 
-    const settings = this.getSettings(user.storeId);
-    const daysRemaining = calculateDaysRemaining(batch.expiryDate, new Date());
-    const proposal = computeSmartDiscountProposal(
-      product,
-      batch,
-      daysRemaining,
-      settings.thresholds,
-      settings.discountRules
-    );
-
-    if (!proposal.eligible) {
-      throw new Error(proposal.explanation);
-    }
-
-    // Check if an active recommended/approved/published recommendation already exists
-    const existing = this.db.recommendations.find(
-      (r) =>
-        r.storeId === user.storeId &&
-        r.batchId === batch.id &&
-        (r.status === 'recommended' || r.status === 'approved' || r.status === 'published')
-    );
-    if (existing) {
-      return existing;
-    }
-
-    const now = new Date().toISOString();
-    const rec: DiscountRecommendation = {
-      id: `rec-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      batchId: batch.id,
-      productId: product.id,
-      originalPrice: product.sellingPrice,
-      recommendedDiscountPct: proposal.recommendedDiscountPct,
-      proposedPrice: proposal.proposedPrice,
-      availableQuantityAtCreation: batch.quantity,
-      daysRemainingAtCreation: daysRemaining,
-      explanation: proposal.explanation,
-      // CRITICAL: Always starts in 'recommended' state; never auto-published.
-      status: 'recommended',
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    this.db.recommendations.unshift(rec);
-    this.db.notifications.unshift({
-      id: `notif-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      title: `Discount proposal generated for ${product.name}`,
-      message: `${rec.recommendedDiscountPct}% suggested markdown on ${batch.batchNumber}. Awaiting owner approval.`,
-      severity: 'warning',
-      read: false,
-      createdAt: now,
-      actionSection: 'discounts',
-    });
-
-    return rec;
-  }
-
-  editRecommendation(
-    user: StoredUser,
-    recommendationId: string,
-    discountPct: number,
-    offerChannel?: string
-  ): DiscountRecommendation {
-    const rec = this.db.recommendations.find(
-      (r) => r.id === recommendationId && r.storeId === user.storeId
-    );
-    if (!rec) throw new Error('Discount recommendation not found.');
-    if (rec.status === 'published') {
-      throw new Error('Published offers cannot be modified directly.');
-    }
-
-    const clamped = Math.min(75, Math.max(5, Math.round(discountPct)));
-    rec.recommendedDiscountPct = clamped;
-    rec.proposedPrice = Number((rec.originalPrice * (1 - clamped / 100)).toFixed(2));
-    if (offerChannel !== undefined) {
-      rec.offerChannel = offerChannel.trim() || undefined;
-    }
-    rec.updatedAt = new Date().toISOString();
-    return rec;
-  }
-
-  approveRecommendation(
-    user: StoredUser,
-    recommendationId: string,
-    offerChannel?: string
-  ): DiscountRecommendation {
-    const rec = this.db.recommendations.find(
-      (r) => r.id === recommendationId && r.storeId === user.storeId
-    );
-    if (!rec) throw new Error('Discount recommendation not found.');
-    if (rec.status !== 'recommended') {
-      throw new Error(`Cannot approve a recommendation in "${rec.status}" status.`);
-    }
-
-    const now = new Date().toISOString();
-    rec.status = 'approved';
-    rec.approvedBy = user.name;
-    rec.approvedAt = now;
-    rec.offerChannel = offerChannel?.trim() || rec.offerChannel || 'In-Store Shelf Tag & POS';
-    rec.updatedAt = now;
-
-    return rec;
-  }
-
-  rejectRecommendation(
-    user: StoredUser,
-    recommendationId: string,
-    reason: string
-  ): DiscountRecommendation {
-    const rec = this.db.recommendations.find(
-      (r) => r.id === recommendationId && r.storeId === user.storeId
-    );
-    if (!rec) throw new Error('Discount recommendation not found.');
-    if (rec.status === 'published') {
-      throw new Error('Published offers cannot be rejected.');
-    }
-
-    const now = new Date().toISOString();
-    rec.status = 'rejected';
-    rec.rejectedBy = user.name;
-    rec.rejectedAt = now;
-    rec.rejectionReason = reason.trim() || 'Declined by store owner';
-    rec.updatedAt = now;
-    return rec;
-  }
-
-  publishRecommendation(
-    user: StoredUser,
-    recommendationId: string,
-    offerChannel?: string
-  ): DiscountRecommendation {
-    const rec = this.db.recommendations.find(
-      (r) => r.id === recommendationId && r.storeId === user.storeId
-    );
-    if (!rec) throw new Error('Discount recommendation not found.');
-    if (rec.status !== 'approved') {
+    if (input.amount < product.minTicket) {
       throw new Error(
-        'Owner approval is strictly required before an offer can be published.'
+        `Minimum investment ticket for ${product.name} is $${product.minTicket.toLocaleString()}.`
       );
     }
 
-    const now = new Date().toISOString();
-    rec.status = 'published';
-    rec.publishedBy = user.name;
-    rec.publishedAt = now;
-    rec.offerChannel = offerChannel?.trim() || rec.offerChannel || 'In-Store Shelf Tag & POS';
-    rec.updatedAt = now;
+    const approvedRaised = this.investments
+      .filter((i) => i.productId === product.id && i.status === 'approved')
+      .reduce((sum, i) => sum + i.amount, 0);
 
-    const product = this.db.products.find((p) => p.id === rec.productId);
-    this.db.notifications.unshift({
-      id: `notif-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      title: `Offer published: ${product?.name ?? 'Product'}`,
-      message: `${rec.recommendedDiscountPct}% markdown ($${rec.proposedPrice.toFixed(2)}) is now live on ${rec.offerChannel}.`,
-      severity: 'success',
-      read: false,
-      createdAt: now,
-      actionSection: 'sales',
-    });
-
-    return rec;
-  }
-
-  recordSale(
-    user: StoredUser,
-    input: {
-      batchId: string;
-      quantitySold: number;
-      recommendationId?: string;
+    const maxAllowed = (product.fundingTarget * this.settings.maxOversubscriptionPct) / 100;
+    if (this.settings.autoCloseAtTarget && approvedRaised >= product.fundingTarget) {
+      throw new Error(`${product.name} is already 100% funded and closed for new commitments.`);
     }
-  ): SalesRecord {
-    const batch = this.db.batches.find((b) => b.id === input.batchId && b.storeId === user.storeId);
-    if (!batch) throw new Error('Batch not found.');
-    if (input.quantitySold <= 0 || input.quantitySold > batch.quantity) {
-      throw new Error(`Quantity sold must be between 1 and ${batch.quantity}.`);
+    if (approvedRaised + input.amount > maxAllowed) {
+      const capLeft = Math.max(0, Math.floor(maxAllowed - approvedRaised));
+      throw new Error(
+        `Offer exceeds maximum oversubscription cap (${this.settings.maxOversubscriptionPct}%). Remaining capacity: $${capLeft.toLocaleString()}.`
+      );
     }
 
-    const product = this.db.products.find((p) => p.id === batch.productId && p.storeId === user.storeId);
-    if (!product) throw new Error('Product not found.');
-
-    const publishedOffer = input.recommendationId
-      ? this.db.recommendations.find(
-          (r) =>
-            r.id === input.recommendationId &&
-            r.storeId === user.storeId &&
-            r.status === 'published'
-        )
-      : this.db.recommendations.find(
-          (r) => r.batchId === batch.id && r.storeId === user.storeId && r.status === 'published'
-        );
-
-    const isDiscounted = Boolean(publishedOffer);
-    const soldUnitPrice = publishedOffer ? publishedOffer.proposedPrice : product.sellingPrice;
-    const revenue = Number((soldUnitPrice * input.quantitySold).toFixed(2));
-    const estimatedLossAvoided = isDiscounted
-      ? Number((product.sellingPrice * input.quantitySold).toFixed(2))
-      : 0;
-
-    batch.quantity -= input.quantitySold;
-    if (batch.quantity === 0) {
-      batch.status = 'depleted';
-    }
-
-    const now = new Date().toISOString();
-    const sale: SalesRecord = {
-      id: `sale-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
+    const nowIso = new Date().toISOString();
+    const offer: InvestmentOffer = {
+      id: `inv-${crypto.randomUUID().slice(0, 8)}`,
       productId: product.id,
-      batchId: batch.id,
-      recommendationId: publishedOffer?.id,
-      quantitySold: input.quantitySold,
-      originalUnitPrice: product.sellingPrice,
-      soldUnitPrice,
-      revenue,
-      estimatedLossAvoided,
-      isDiscounted,
-      recordedBy: user.name,
-      soldAt: now,
+      investorId: user.id,
+      investorName: user.name,
+      investorOrg: user.organization || 'Independent Investor',
+      amount: input.amount,
+      instrument: input.instrument,
+      estimatedSharePct: calculateEstimatedShare(
+        input.amount,
+        product.fundingTarget,
+        product.equityOfferedPct
+      ),
+      projectedAnnualReturn: calculateProjectedReturn(input.amount, product.projectedRoiPct),
+      note:
+        input.note?.trim() ||
+        `Direct ${input.instrument.replace('_', ' ')} commitment on ${product.name}.`,
+      status: 'pending',
+      createdAt: nowIso,
     };
-    this.db.sales.unshift(sale);
 
-    this.db.movements.unshift({
-      id: `mov-${crypto.randomUUID().slice(0, 8)}`,
-      storeId: user.storeId,
-      batchId: batch.id,
+    this.investments.unshift(offer);
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
       productId: product.id,
-      type: isDiscounted ? 'discount_sale' : 'sale',
-      quantityDelta: -input.quantitySold,
-      reason: isDiscounted
-        ? `Sold ${input.quantitySold} ${product.unit} via published ${publishedOffer?.recommendedDiscountPct}% offer`
-        : `Standard register sale (${input.quantitySold} ${product.unit})`,
-      performedBy: user.name,
-      createdAt: now,
+      type: 'investment_submitted',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: `Submitted $${input.amount.toLocaleString()} ${input.instrument.replace('_', ' ')} commitment on ${product.name}`,
+      amountDelta: input.amount,
+      createdAt: nowIso,
+    });
+    this.notifications.unshift({
+      id: `ntf-${crypto.randomUUID().slice(0, 8)}`,
+      severity: 'warning',
+      title: `New $${input.amount.toLocaleString()} offer on ${product.name}`,
+      message: `${user.name} submitted an investment offer awaiting Owner approval.`,
+      createdAt: nowIso,
+      read: false,
+      targetSection: 'investments',
     });
 
-    return sale;
+    return offer;
   }
 
-  updateSettings(
+  public approveInvestment(user: StoredUser, investmentId: string): InvestmentOffer {
+    const offer = this.investments.find((i) => i.id === investmentId);
+    if (!offer) throw new Error('Investment offer not found.');
+    if (offer.status !== 'pending') {
+      throw new Error(`Investment offer is already ${offer.status}.`);
+    }
+
+    const product = this.products.find((p) => p.id === offer.productId);
+    const nowIso = new Date().toISOString();
+    offer.status = 'approved';
+    offer.reviewedBy = user.name;
+    offer.reviewedAt = nowIso;
+
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
+      productId: offer.productId,
+      type: 'investment_approved',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: `Approved $${offer.amount.toLocaleString()} investment from ${offer.investorName} on ${product?.name ?? 'Product'}`,
+      amountDelta: offer.amount,
+      createdAt: nowIso,
+    });
+    this.notifications.unshift({
+      id: `ntf-${crypto.randomUUID().slice(0, 8)}`,
+      severity: 'success',
+      title: `Investment approved ($${offer.amount.toLocaleString()})`,
+      message: `${offer.investorName}’s allocation on ${product?.name ?? 'Product'} is now funded.`,
+      createdAt: nowIso,
+      read: false,
+      targetSection: 'investments',
+    });
+
+    return offer;
+  }
+
+  public declineInvestment(
     user: StoredUser,
-    input: {
-      storeName?: string;
-      storeLocation?: string;
-      thresholds?: StoreSettings['thresholds'];
-      discountRules?: StoreSettings['discountRules'];
+    investmentId: string,
+    reason: string
+  ): InvestmentOffer {
+    const offer = this.investments.find((i) => i.id === investmentId);
+    if (!offer) throw new Error('Investment offer not found.');
+    if (offer.status !== 'pending') {
+      throw new Error(`Investment offer is already ${offer.status}.`);
     }
-  ): { store: Store; settings: StoreSettings } {
-    const store = this.db.stores.find((s) => s.id === user.storeId)!;
-    if (input.storeName) store.name = input.storeName.trim();
-    if (input.storeLocation) store.location = input.storeLocation.trim();
 
-    const settings = this.getSettings(user.storeId);
-    if (input.thresholds) {
-      settings.thresholds = { ...input.thresholds };
-    }
-    if (input.discountRules) {
-      settings.discountRules = { ...input.discountRules };
-    }
-    return { store, settings };
+    const product = this.products.find((p) => p.id === offer.productId);
+    const nowIso = new Date().toISOString();
+    offer.status = 'declined';
+    offer.reviewedBy = user.name;
+    offer.reviewedAt = nowIso;
+    offer.declineReason = reason.trim();
+
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
+      productId: offer.productId,
+      type: 'investment_declined',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: `Declined $${offer.amount.toLocaleString()} offer from ${offer.investorName} on ${product?.name ?? 'Product'}`,
+      createdAt: nowIso,
+    });
+
+    return offer;
   }
 
-  markAllNotificationsRead(user: StoredUser): void {
-    for (const notif of this.db.notifications) {
-      if (notif.storeId === user.storeId) {
-        notif.read = true;
-      }
+  public updateSettings(
+    user: StoredUser,
+    patch: {
+      workspaceName?: string;
+      workspaceLocation?: string;
+      defaultMinTicket?: number;
+      closingSoonPctThreshold?: number;
+      maxOversubscriptionPct?: number;
+      autoCloseAtTarget?: boolean;
+    }
+  ): void {
+    if (patch.workspaceName) this.workspace.name = patch.workspaceName.trim();
+    if (patch.workspaceLocation) this.workspace.location = patch.workspaceLocation.trim();
+    if (patch.defaultMinTicket !== undefined) {
+      this.settings.defaultMinTicket = patch.defaultMinTicket;
+    }
+    if (patch.closingSoonPctThreshold !== undefined) {
+      this.settings.closingSoonPctThreshold = patch.closingSoonPctThreshold;
+    }
+    if (patch.maxOversubscriptionPct !== undefined) {
+      this.settings.maxOversubscriptionPct = patch.maxOversubscriptionPct;
+    }
+    if (patch.autoCloseAtTarget !== undefined) {
+      this.settings.autoCloseAtTarget = patch.autoCloseAtTarget;
+    }
+    this.activities.unshift({
+      id: `act-${crypto.randomUUID().slice(0, 8)}`,
+      type: 'product_updated',
+      actorName: user.name,
+      actorRole: user.role,
+      summary: 'Updated launchpad investment governance rules',
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  public markAllNotificationsRead(): void {
+    for (const n of this.notifications) {
+      n.read = true;
     }
   }
 }

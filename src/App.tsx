@@ -3,27 +3,21 @@ import { AnimatePresence, motion } from 'motion/react';
 import type {
   BootstrapPayload,
   DashboardSection,
-  DiscountRuleConfig,
-  EnrichedBatch,
-  ExpiryThresholds,
-  StockMovement,
   UserRole,
 } from './types/inventory';
 import { api } from './services/api';
-import { buildInventoryReportCsv, enrichBatches } from './domain/intelligence';
+import { buildLaunchReportCsv, enrichProducts } from './domain/intelligence';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { OverviewView } from './components/views/OverviewView';
 import { ProductsView } from './components/views/ProductsView';
-import { InventoryView } from './components/views/InventoryView';
-import { ExpiryIntelligenceView } from './components/views/ExpiryIntelligenceView';
-import { SmartDiscountsView } from './components/views/SmartDiscountsView';
-import { SalesPerformanceView } from './components/views/SalesPerformanceView';
+import { InvestmentsView } from './components/views/InvestmentsView';
+import { PortfolioView } from './components/views/PortfolioView';
 import { AnalyticsReportsView } from './components/views/AnalyticsReportsView';
 import { SettingsView } from './components/views/SettingsView';
 import { LandingPage } from './components/landing/LandingPage';
 import { AuthModal } from './components/auth/AuthModal';
-import { StockAdjustModal } from './components/modals/StockAdjustModal';
+import { InvestModal } from './components/modals/InvestModal';
 import { ToastContainer, type ToastItem } from './components/ui/ToastContainer';
 
 export default function App() {
@@ -45,10 +39,8 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [productModalOpen, setProductModalOpen] = useState(false);
-  const [receiveBatchOpen, setReceiveBatchOpen] = useState(false);
-  const [receiveDefaultProductId, setReceiveDefaultProductId] = useState<string | null>(null);
-  const [adjustingBatch, setAdjustingBatch] = useState<EnrichedBatch | null>(null);
-  const [recordSaleOpen, setRecordSaleOpen] = useState(false);
+  const [investModalOpen, setInvestModalOpen] = useState(false);
+  const [investProductId, setInvestProductId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const pushToast = useCallback(
@@ -74,7 +66,7 @@ export default function App() {
       const payload = await api.getBootstrap();
       setData(payload);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to load store workspace.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load launchpad workspace.');
     } finally {
       setLoading(false);
     }
@@ -84,49 +76,40 @@ export default function App() {
     initializeSession('owner');
   }, [initializeSession]);
 
-  const enrichedBatches = useMemo(() => {
+  const enrichedProducts = useMemo(() => {
     if (!data) return [];
-    return enrichBatches(
-      data.batches,
-      data.products,
-      data.categories,
-      data.recommendations,
-      data.settings.thresholds
-    );
+    return enrichProducts(data.products, data.categories, data.investments, data.settings);
   }, [data]);
 
-  const criticalCount = useMemo(
-    () =>
-      enrichedBatches.filter(
-        (b) =>
-          b.status === 'active' &&
-          b.quantity > 0 &&
-          (b.urgency === 'expired' || b.urgency === 'critical')
-      ).length,
-    [enrichedBatches]
+  const openProductsCount = useMemo(
+    () => enrichedProducts.filter((p) => p.stage === 'open' || p.stage === 'closing_soon').length,
+    [enrichedProducts]
   );
 
-  const pendingDiscountCount = useMemo(
-    () => (data ? data.recommendations.filter((r) => r.status === 'recommended').length : 0),
+  const pendingInvestmentsCount = useMemo(
+    () => (data ? data.investments.filter((i) => i.status === 'pending').length : 0),
     [data]
   );
 
-  const handleSwitchDemoRole = async (role: UserRole) => {
-    try {
-      await api.loginDemoRole(role);
-      const payload = await api.getBootstrap();
-      setData(payload);
-      pushToast(
-        `Switched to ${payload.user.name} (${payload.user.role})`,
-        role === 'staff'
-          ? 'Discount approvals and settings are now read-only.'
-          : 'Workspace permissions updated.',
-        'info'
-      );
-    } catch (err) {
-      pushToast('Role switch failed', err instanceof Error ? err.message : undefined, 'error');
-    }
-  };
+  const handleSwitchDemoRole = useCallback(
+    async (role: UserRole) => {
+      try {
+        await api.loginDemoRole(role);
+        const payload = await api.getBootstrap();
+        setData(payload);
+        pushToast(
+          `Switched to ${payload.user.name} (${payload.user.role})`,
+          role === 'investor'
+            ? 'You can now invest directly in newly launched products.'
+            : 'Owner controls active for launching products and approving investments.',
+          'info'
+        );
+      } catch (err) {
+        pushToast('Role switch failed', err instanceof Error ? err.message : undefined, 'error');
+      }
+    },
+    [pushToast]
+  );
 
   const handleLogin = async (email: string, password: string) => {
     await api.login(email, password);
@@ -141,6 +124,7 @@ export default function App() {
     email: string;
     password: string;
     role: UserRole;
+    organization?: string;
   }) => {
     await api.register(input);
     const payload = await api.getBootstrap();
@@ -152,14 +136,13 @@ export default function App() {
   const handleSignOut = async () => {
     await api.logout();
     setViewMode('landing');
-    pushToast('Signed out', 'Returned to the public Shelfmark landing page.', 'info');
+    pushToast('Signed out', 'Returned to the public product showcase.', 'info');
   };
 
   const handleLaunchFromLanding = async () => {
     if (!data) {
       await initializeSession('owner');
     } else {
-      // Ensure a valid session exists if user previously signed out
       try {
         await api.getBootstrap();
       } catch {
@@ -170,45 +153,45 @@ export default function App() {
   };
 
   const handleExportCsv = useCallback(() => {
-    const csv = buildInventoryReportCsv(enrichedBatches);
+    if (!data) return;
+    const csv = buildLaunchReportCsv(enrichedProducts, data.investments);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `shelfmark-inventory-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `shelfmark-product-launches-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    pushToast('CSV report exported', 'Downloaded current batch ledger and urgency status.');
-  }, [enrichedBatches, pushToast]);
-
-  const handleTopPrimaryAction = () => {
-    if (activeSection === 'overview' || activeSection === 'products') {
-      setActiveSection('products');
-      setSelectedProductId(null);
-      setProductModalOpen(true);
-    } else if (activeSection === 'inventory') {
-      setReceiveDefaultProductId(null);
-      setReceiveBatchOpen(true);
-    } else if (activeSection === 'expiry') {
-      setActiveSection('settings');
-    } else if (activeSection === 'discounts' || activeSection === 'sales') {
-      setActiveSection('sales');
-      setRecordSaleOpen(true);
-    } else if (activeSection === 'analytics') {
-      handleExportCsv();
-    }
-  };
+    pushToast('CSV report exported', 'Downloaded current launched products and funding metrics.');
+  }, [data, enrichedProducts, pushToast]);
 
   const navigateToSection = useCallback((sec: DashboardSection) => {
     setActiveSection(sec);
     setProductModalOpen(false);
-    setReceiveBatchOpen(false);
-    setRecordSaleOpen(false);
-    setAdjustingBatch(null);
+    setInvestModalOpen(false);
     if (sec !== 'products') setSelectedProductId(null);
   }, []);
+
+  const handleOpenInvest = useCallback((productId?: string) => {
+    setInvestProductId(productId ?? null);
+    setInvestModalOpen(true);
+  }, []);
+
+  const handleTopPrimaryAction = () => {
+    if (activeSection === 'analytics') {
+      handleExportCsv();
+      return;
+    }
+    if (data?.user.role === 'investor') {
+      handleOpenInvest(selectedProductId ?? undefined);
+      return;
+    }
+    setActiveSection('products');
+    setSelectedProductId(null);
+    setProductModalOpen(true);
+  };
 
   if (viewMode === 'landing') {
     return (
@@ -274,15 +257,13 @@ export default function App() {
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        store={data.store}
+        workspace={data.workspace}
         user={data.user}
-        criticalCount={criticalCount}
-        pendingDiscountCount={pendingDiscountCount}
+        openProductsCount={openProductsCount}
+        pendingInvestmentsCount={pendingInvestmentsCount}
         onOpenLanding={() => {
           setProductModalOpen(false);
-          setReceiveBatchOpen(false);
-          setRecordSaleOpen(false);
-          setAdjustingBatch(null);
+          setInvestModalOpen(false);
           setViewMode('landing');
         }}
       />
@@ -291,8 +272,7 @@ export default function App() {
         <TopBar
           activeSection={activeSection}
           user={data.user}
-          products={data.products}
-          enrichedBatches={enrichedBatches}
+          products={enrichedProducts}
           notifications={data.notifications}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onSelectSection={navigateToSection}
@@ -326,60 +306,28 @@ export default function App() {
             >
               {activeSection === 'overview' && (
                 <OverviewView
-                  store={data.store}
+                  workspace={data.workspace}
                   userRole={data.user.role}
-                  products={data.products}
                   categories={data.categories}
-                  enrichedBatches={enrichedBatches}
-                  movements={data.movements}
-                  recommendations={data.recommendations}
-                  sales={data.sales}
-                  thresholds={data.settings.thresholds}
+                  enrichedProducts={enrichedProducts}
+                  investments={data.investments}
+                  activities={data.activities}
                   onSelectProduct={(id) => {
                     setSelectedProductId(id);
                     setActiveSection('products');
                   }}
-                  onQuickAdjust={(batch) => setAdjustingBatch(batch)}
-                  onRecommendDiscount={async (batchId) => {
+                  onOpenInvest={(id) => handleOpenInvest(id)}
+                  onApproveInvestment={async (id) => {
                     try {
-                      const res = await api.generateDiscount(batchId);
+                      const res = await api.approveInvestment(id);
                       setData(res.bootstrap);
                       pushToast(
-                        'Discount proposal generated',
-                        'Review and approve in Smart Discounts before publishing.'
-                      );
-                    } catch (err) {
-                      pushToast(
-                        'Could not generate proposal',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                    }
-                  }}
-                  onApproveDiscount={async (id, channel) => {
-                    try {
-                      const res = await api.approveDiscount(id, channel);
-                      setData(res.bootstrap);
-                      pushToast(
-                        'Discount approved by Owner',
-                        'Staged in Smart Discounts — publish when ready.'
+                        'Investment approved',
+                        'Capital added to product funding progress.'
                       );
                     } catch (err) {
                       pushToast(
                         'Approval restricted',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                    }
-                  }}
-                  onResolveBatch={async (batchId) => {
-                    try {
-                      const res = await api.resolveBatch(batchId, 'Resolved from priority queue');
-                      setData(res.bootstrap);
-                      pushToast('Batch marked resolved', 'Removed from active expiry risk queue.');
-                    } catch (err) {
-                      pushToast(
-                        'Failed to resolve batch',
                         err instanceof Error ? err.message : undefined,
                         'error'
                       );
@@ -391,157 +339,52 @@ export default function App() {
 
               {activeSection === 'products' && (
                 <ProductsView
-                  store={data.store}
+                  workspace={data.workspace}
                   userRole={data.user.role}
-                  products={data.products}
                   categories={data.categories}
-                  enrichedBatches={enrichedBatches}
-                  movements={data.movements}
+                  enrichedProducts={enrichedProducts}
+                  investments={data.investments}
                   selectedProductId={selectedProductId}
                   modalOpen={productModalOpen}
                   onCloseModal={() => setProductModalOpen(false)}
                   onOpenCreateModal={() => setProductModalOpen(true)}
                   onSelectProduct={setSelectedProductId}
+                  onOpenInvest={(id) => handleOpenInvest(id)}
                   onCreateProduct={async (payload) => {
-                    try {
-                      const res = await api.createProduct(payload);
-                      setData(res.bootstrap);
-                      pushToast('Product created', `${payload.name} added to store catalog.`);
-                    } catch (err) {
-                      pushToast(
-                        'Create failed',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                      throw err;
-                    }
+                    const res = await api.createProduct(payload);
+                    setData(res.bootstrap);
+                    pushToast(
+                      'New product launched',
+                      `${payload.name} is now open for investor commitments.`
+                    );
                   }}
                   onUpdateProduct={async (id, payload) => {
-                    try {
-                      const res = await api.updateProduct(id, payload);
-                      setData(res.bootstrap);
-                      pushToast('Product updated', `${payload.name} saved.`);
-                    } catch (err) {
-                      pushToast(
-                        'Update failed',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                      throw err;
-                    }
+                    const res = await api.updateProduct(id, payload);
+                    setData(res.bootstrap);
+                    pushToast('Launch updated', 'Saved product details and terms.');
                   }}
                   onDeleteProduct={async (id) => {
-                    try {
-                      const res = await api.deleteProduct(id);
-                      setData(res.bootstrap);
-                      setSelectedProductId(null);
-                      pushToast('Product deleted', 'Removed from catalog and active batches.');
-                    } catch (err) {
-                      pushToast(
-                        'Delete failed',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                    }
-                  }}
-                  onQuickAdjustBatch={(batch) => setAdjustingBatch(batch)}
-                  onOpenReceiveBatchForProduct={(prodId) => {
-                    setReceiveDefaultProductId(prodId);
-                    setActiveSection('inventory');
-                    setReceiveBatchOpen(true);
-                  }}
-                />
-              )}
-
-              {activeSection === 'inventory' && (
-                <InventoryView
-                  store={data.store}
-                  products={data.products}
-                  enrichedBatches={enrichedBatches}
-                  movements={data.movements}
-                  receiveModalOpen={receiveBatchOpen}
-                  defaultProductId={receiveDefaultProductId}
-                  onCloseReceiveModal={() => setReceiveBatchOpen(false)}
-                  onOpenReceiveModal={() => setReceiveBatchOpen(true)}
-                  onCreateBatch={async (payload) => {
-                    const res = await api.createBatch(payload);
+                    const res = await api.deleteProduct(id);
                     setData(res.bootstrap);
-                    pushToast(
-                      'Batch received',
-                      `${payload.batchNumber} logged with ${payload.quantity} units.`
-                    );
+                    setSelectedProductId(null);
+                    pushToast('Product removed', 'Deleted from active launches.', 'info');
                   }}
-                  onQuickAdjust={(batch) => setAdjustingBatch(batch)}
                 />
               )}
 
-              {activeSection === 'expiry' && (
-                <ExpiryIntelligenceView
-                  store={data.store}
+              {activeSection === 'investments' && (
+                <InvestmentsView
+                  workspace={data.workspace}
                   userRole={data.user.role}
-                  enrichedBatches={enrichedBatches}
-                  thresholds={data.settings.thresholds}
-                  onUpdateThresholds={async (next: ExpiryThresholds) => {
-                    const res = await api.updateSettings({ thresholds: next });
-                    setData(res.bootstrap);
-                    pushToast(
-                      'Thresholds updated',
-                      `Critical 0–${next.criticalDays}d · High ≤${next.highDays}d · Moderate ≤${next.moderateDays}d`
-                    );
-                  }}
-                  onRecommendDiscount={async (batchId) => {
+                  enrichedProducts={enrichedProducts}
+                  investments={data.investments}
+                  onApproveInvestment={async (id) => {
                     try {
-                      const res = await api.generateDiscount(batchId);
+                      const res = await api.approveInvestment(id);
                       setData(res.bootstrap);
                       pushToast(
-                        'Discount proposal created',
-                        'Staged for explicit Store Owner review.'
-                      );
-                    } catch (err) {
-                      pushToast(
-                        'Proposal error',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                    }
-                  }}
-                  onResolveBatch={async (batchId) => {
-                    const res = await api.resolveBatch(batchId, 'Removed expired stock from shelf');
-                    setData(res.bootstrap);
-                    pushToast('Batch resolved', 'Stock marked resolved and logged to history.');
-                  }}
-                  onSelectProduct={(id) => {
-                    setSelectedProductId(id);
-                    setActiveSection('products');
-                  }}
-                  onNavigate={(sec) => setActiveSection(sec)}
-                />
-              )}
-
-              {activeSection === 'discounts' && (
-                <SmartDiscountsView
-                  store={data.store}
-                  userRole={data.user.role}
-                  products={data.products}
-                  enrichedBatches={enrichedBatches}
-                  recommendations={data.recommendations}
-                  onGenerateDiscount={async (batchId) => {
-                    const res = await api.generateDiscount(batchId);
-                    setData(res.bootstrap);
-                    pushToast('Proposal created', 'Awaiting owner approval.');
-                  }}
-                  onEditDiscount={async (id, pct, channel) => {
-                    const res = await api.editDiscount(id, pct, channel);
-                    setData(res.bootstrap);
-                    pushToast('Proposal revised', `Updated markdown to ${pct}%.`);
-                  }}
-                  onApproveDiscount={async (id, channel) => {
-                    try {
-                      const res = await api.approveDiscount(id, channel);
-                      setData(res.bootstrap);
-                      pushToast(
-                        'Discount approved by Owner',
-                        'Now ready to publish from Owner Approved tab.'
+                        'Investment approved by Owner',
+                        'Allocation is now funded and reflected across charts.'
                       );
                     } catch (err) {
                       pushToast(
@@ -551,81 +394,53 @@ export default function App() {
                       );
                     }
                   }}
-                  onRejectDiscount={async (id, reason) => {
-                    const res = await api.rejectDiscount(id, reason);
+                  onDeclineInvestment={async (id, reason) => {
+                    const res = await api.declineInvestment(id, reason);
                     setData(res.bootstrap);
-                    pushToast('Recommendation rejected', 'Recorded in discount history.', 'info');
+                    pushToast('Investment declined', 'Recorded in governance history.', 'info');
                   }}
-                  onPublishDiscount={async (id, channel) => {
-                    try {
-                      const res = await api.publishDiscount(id, channel);
-                      setData(res.bootstrap);
-                      pushToast('Offer published live', 'Discount is now active for sales tracking.');
-                    } catch (err) {
-                      pushToast(
-                        'Publish restricted',
-                        err instanceof Error ? err.message : undefined,
-                        'error'
-                      );
-                    }
-                  }}
+                  onOpenInvest={(id) => handleOpenInvest(id)}
                 />
               )}
 
-              {activeSection === 'sales' && (
-                <SalesPerformanceView
-                  store={data.store}
+              {activeSection === 'portfolio' && (
+                <PortfolioView
+                  workspace={data.workspace}
+                  user={data.user}
                   categories={data.categories}
-                  products={data.products}
-                  enrichedBatches={enrichedBatches}
-                  recommendations={data.recommendations}
-                  sales={data.sales}
-                  recordSaleOpen={recordSaleOpen}
-                  onCloseRecordSale={() => setRecordSaleOpen(false)}
-                  onOpenRecordSale={() => setRecordSaleOpen(true)}
-                  onRecordSale={async (payload) => {
-                    const res = await api.recordSale(payload);
-                    setData(res.bootstrap);
-                    pushToast(
-                      'Sale recorded',
-                      'Inventory deducted and revenue recovery updated.'
-                    );
-                  }}
+                  enrichedProducts={enrichedProducts}
+                  investments={data.investments}
+                  onOpenInvest={() => handleOpenInvest()}
                 />
               )}
 
               {activeSection === 'analytics' && (
                 <AnalyticsReportsView
-                  store={data.store}
+                  workspace={data.workspace}
                   categories={data.categories}
-                  products={data.products}
-                  enrichedBatches={enrichedBatches}
-                  recommendations={data.recommendations}
-                  sales={data.sales}
-                  thresholds={data.settings.thresholds}
+                  enrichedProducts={enrichedProducts}
+                  investments={data.investments}
                   onExportCsv={handleExportCsv}
                 />
               )}
 
               {activeSection === 'settings' && (
                 <SettingsView
-                  store={data.store}
+                  workspace={data.workspace}
                   user={data.user}
                   settings={data.settings}
-                  onSaveSettings={async (payload: {
-                    storeName: string;
-                    storeLocation: string;
-                    thresholds: ExpiryThresholds;
-                    discountRules: DiscountRuleConfig;
-                  }) => {
+                  onSaveSettings={async (payload) => {
                     const res = await api.updateSettings(payload);
                     setData(res.bootstrap);
-                    pushToast('Settings saved', 'Store intelligence rules updated.');
+                    pushToast('Settings saved', 'Launchpad governance rules updated.');
                   }}
                   onResetDemoData={async () => {
                     const res = await api.resetDemoData();
                     setData(res.bootstrap);
-                    pushToast('Demonstration dataset reset', 'Restored clean Roots & Rye sample records.');
+                    pushToast(
+                      'Sample data restored',
+                      'Reset all flagship launches and investor commitments.'
+                    );
                   }}
                 />
               )}
@@ -635,16 +450,23 @@ export default function App() {
       </div>
 
       {/* Shared Modals */}
-      <StockAdjustModal
-        batch={adjustingBatch}
-        onClose={() => setAdjustingBatch(null)}
-        onSubmit={async (
-          batchId: string,
-          payload: { quantityDelta: number; type: StockMovement['type']; reason: string }
-        ) => {
-          const res = await api.adjustBatch(batchId, payload);
+      <InvestModal
+        open={investModalOpen}
+        workspace={data.workspace}
+        userRole={data.user.role}
+        products={enrichedProducts}
+        initialProductId={investProductId}
+        onClose={() => setInvestModalOpen(false)}
+        onSwitchToInvestor={async () => {
+          await handleSwitchDemoRole('investor');
+        }}
+        onSubmitInvestment={async (payload) => {
+          const res = await api.submitInvestment(payload);
           setData(res.bootstrap);
-          pushToast('Stock adjusted', 'Updated batch count and logged movement.');
+          pushToast(
+            'Investment submitted',
+            'Staged for Owner approval in Investments & Portfolio.'
+          );
         }}
       />
 

@@ -3,13 +3,12 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
-import { InventoryStore, toPublicUser, verifyPassword, type StoredUser } from './server/store.ts';
+import { LaunchpadStore, toPublicUser, verifyPassword, type StoredUser } from './server/store.ts';
 import {
-  canAdjustStock,
-  canApproveDiscount,
+  canApproveInvestments,
   canEditSettings,
   canManageProducts,
-  canPublishDiscount,
+  canSubmitInvestment,
 } from './src/domain/intelligence.ts';
 
 interface AuthRequest extends Request {
@@ -17,14 +16,15 @@ interface AuthRequest extends Request {
   authToken?: string;
 }
 
-const store = new InventoryStore();
+const store = new LaunchpadStore();
 
-// Validation schemas
+// Strict 2-role schemas: ONLY 'owner' and 'investor'
 const registerSchema = z.object({
   name: z.string().trim().min(2, 'Full name must be at least 2 characters'),
   email: z.string().trim().email('Please provide a valid email address'),
   password: z.string().min(8, 'Password must be at least 8 characters'),
-  role: z.enum(['owner', 'manager', 'staff']).default('owner'),
+  role: z.enum(['owner', 'investor']).default('investor'),
+  organization: z.string().trim().optional(),
 });
 
 const loginSchema = z.object({
@@ -33,98 +33,48 @@ const loginSchema = z.object({
 });
 
 const demoRoleSchema = z.object({
-  role: z.enum(['owner', 'manager', 'staff']),
+  role: z.enum(['owner', 'investor']),
 });
 
 const productCreateSchema = z.object({
   name: z.string().trim().min(2, 'Product name is required'),
   sku: z.string().trim().min(2, 'SKU is required'),
-  barcode: z.string().trim().default(''),
   categoryId: z.string().min(1, 'Category is required'),
-  supplier: z.string().trim().min(2, 'Supplier is required'),
-  unit: z.string().trim().min(1, 'Unit label is required'),
-  purchasePrice: z.coerce.number().positive('Purchase price must be greater than 0'),
-  sellingPrice: z.coerce.number().positive('Selling price must be greater than 0'),
+  manufacturer: z.string().trim().min(2, 'Manufacturer or brand is required'),
+  tagline: z.string().trim().min(4, 'Add a brief launch summary'),
+  specs: z.string().trim().min(3, 'Add key product specifications'),
+  manufacturingCost: z.coerce.number().positive('Manufacturing cost must be > 0'),
+  retailPrice: z.coerce.number().positive('Retail price must be > 0'),
+  plannedUnits: z.coerce.number().int().positive('Planned units must be a positive integer'),
+  fundingTarget: z.coerce.number().positive('Funding target must be > 0'),
+  minTicket: z.coerce.number().positive('Minimum investment must be > 0'),
+  equityOfferedPct: z.coerce.number().min(0.5).max(80),
+  projectedRoiPct: z.coerce.number().min(1).max(200),
+  launchDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format'),
+  fundingDeadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format'),
   imageUrl: z.string().optional(),
-  initialBatch: z
-    .object({
-      batchNumber: z.string().trim().min(2, 'Batch number is required'),
-      quantity: z.coerce.number().int().positive('Quantity must be a positive integer'),
-      expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD date format'),
-    })
-    .optional(),
 });
 
-const productUpdateSchema = productCreateSchema.omit({ initialBatch: true }).partial();
+const productUpdateSchema = productCreateSchema.partial();
 
-const batchCreateSchema = z.object({
-  productId: z.string().min(1),
-  batchNumber: z.string().trim().min(2, 'Batch number is required'),
-  quantity: z.coerce.number().int().positive('Quantity must be greater than 0'),
-  expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expiry date must be YYYY-MM-DD'),
-  receivedDate: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .optional(),
+const investmentCreateSchema = z.object({
+  productId: z.string().min(1, 'Product is required'),
+  amount: z.coerce.number().positive('Investment amount must be greater than 0'),
+  instrument: z.enum(['equity', 'revenue_share', 'preorder_batch']),
+  note: z.string().trim().max(400).optional(),
 });
 
-const batchAdjustSchema = z.object({
-  quantityDelta: z.coerce.number().int().refine((v) => v !== 0, 'Adjustment cannot be zero'),
-  type: z.enum(['restock', 'sale', 'discount_sale', 'spoilage', 'adjustment']),
-  reason: z.string().trim().min(2, 'Provide a brief reason for the stock movement'),
-});
-
-const batchResolveSchema = z.object({
-  note: z.string().trim().min(2, 'Resolution note is required'),
-});
-
-const discountGenerateSchema = z.object({
-  batchId: z.string().min(1),
-});
-
-const discountEditSchema = z.object({
-  discountPct: z.coerce.number().min(5).max(75),
-  offerChannel: z.string().trim().optional(),
-});
-
-const discountApproveSchema = z.object({
-  offerChannel: z.string().trim().optional(),
-});
-
-const discountRejectSchema = z.object({
-  reason: z.string().trim().min(2, 'Provide a rejection reason'),
-});
-
-const saleCreateSchema = z.object({
-  batchId: z.string().min(1),
-  quantitySold: z.coerce.number().int().positive('Quantity sold must be at least 1'),
-  recommendationId: z.string().optional(),
+const investmentDeclineSchema = z.object({
+  reason: z.string().trim().min(2, 'Provide a brief reason for declining'),
 });
 
 const settingsUpdateSchema = z.object({
-  storeName: z.string().trim().min(2).optional(),
-  storeLocation: z.string().trim().min(2).optional(),
-  thresholds: z
-    .object({
-      criticalDays: z.coerce.number().int().min(1).max(14),
-      highDays: z.coerce.number().int().min(2).max(30),
-      moderateDays: z.coerce.number().int().min(3).max(60),
-    })
-    .refine(
-      (t) => t.criticalDays < t.highDays && t.highDays < t.moderateDays,
-      'Thresholds must be strictly increasing (Critical < High < Moderate)'
-    )
-    .optional(),
-  discountRules: z
-    .object({
-      criticalDiscountPct: z.coerce.number().min(5).max(70),
-      highDiscountPct: z.coerce.number().min(5).max(60),
-      moderateDiscountPct: z.coerce.number().min(5).max(50),
-      minMarginFloorPct: z.coerce.number().min(0).max(40),
-      highStockBonusQty: z.coerce.number().int().min(5).max(500),
-      highStockBonusPct: z.coerce.number().min(0).max(20),
-    })
-    .optional(),
+  workspaceName: z.string().trim().min(2).optional(),
+  workspaceLocation: z.string().trim().min(2).optional(),
+  defaultMinTicket: z.coerce.number().min(100).max(500000).optional(),
+  closingSoonPctThreshold: z.coerce.number().min(50).max(99).optional(),
+  maxOversubscriptionPct: z.coerce.number().min(100).max(200).optional(),
+  autoCloseAtTarget: z.boolean().optional(),
 });
 
 function requireAuth(req: AuthRequest, res: Response, next: NextFunction): void {
@@ -185,9 +135,7 @@ async function startServer() {
   });
 
   app.post('/api/auth/logout', requireAuth, (req: AuthRequest, res) => {
-    if (req.authToken) {
-      store.deleteSession(req.authToken);
-    }
+    if (req.authToken) store.deleteSession(req.authToken);
     res.json({ ok: true });
   });
 
@@ -195,18 +143,16 @@ async function startServer() {
     res.json({ user: toPublicUser(req.user!) });
   });
 
-  // Public preview snapshot for landing page interactive preview (read-only sanitized demo summary)
+  // Public preview snapshot for landing page
   app.get('/api/public/demo-preview', (_req, res) => {
     const owner = store.getDemoUserByRole('owner');
     const payload = store.getBootstrap(owner);
     res.json({
-      store: payload.store,
+      workspace: payload.workspace,
       settings: payload.settings,
       categories: payload.categories,
       products: payload.products,
-      batches: payload.batches,
-      recommendations: payload.recommendations,
-      sales: payload.sales,
+      investments: payload.investments,
     });
   });
 
@@ -215,24 +161,24 @@ async function startServer() {
     res.json(store.getBootstrap(req.user!));
   });
 
-  // Products CRUD
+  // Products CRUD (Owner only)
   app.post('/api/products', requireAuth, (req: AuthRequest, res) => {
     if (!canManageProducts(req.user!.role)) {
-      return res.status(403).json({ error: 'Only Owners and Managers can add products.' });
+      return res.status(403).json({ error: 'Only the Product Owner can launch new products.' });
     }
     const parsed = productCreateSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
     try {
-      const created = store.createProduct(req.user!, parsed.data);
-      res.status(201).json({ ...created, bootstrap: store.getBootstrap(req.user!) });
+      const product = store.createProduct(req.user!, parsed.data);
+      res.status(201).json({ product, bootstrap: store.getBootstrap(req.user!) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create product' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to launch product' });
     }
   });
 
   app.put('/api/products/:id', requireAuth, (req: AuthRequest, res) => {
     if (!canManageProducts(req.user!.role)) {
-      return res.status(403).json({ error: 'Only Owners and Managers can edit products.' });
+      return res.status(403).json({ error: 'Only the Product Owner can edit launched products.' });
     }
     const parsed = productUpdateSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
@@ -246,7 +192,7 @@ async function startServer() {
 
   app.delete('/api/products/:id', requireAuth, (req: AuthRequest, res) => {
     if (!canManageProducts(req.user!.role)) {
-      return res.status(403).json({ error: 'Only Owners and Managers can delete products.' });
+      return res.status(403).json({ error: 'Only the Product Owner can remove products.' });
     }
     try {
       store.deleteProduct(req.user!, req.params.id);
@@ -256,152 +202,57 @@ async function startServer() {
     }
   });
 
-  // Inventory Batches
-  app.post('/api/batches', requireAuth, (req: AuthRequest, res) => {
-    if (!canAdjustStock(req.user!.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions to add batches.' });
-    }
-    const parsed = batchCreateSchema.safeParse(req.body);
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const batch = store.createBatch(req.user!, parsed.data);
-      res.status(201).json({ batch, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to add batch' });
-    }
-  });
-
-  app.patch('/api/batches/:id/adjust', requireAuth, (req: AuthRequest, res) => {
-    if (!canAdjustStock(req.user!.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions to adjust stock.' });
-    }
-    const parsed = batchAdjustSchema.safeParse(req.body);
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const batch = store.adjustBatchStock(req.user!, req.params.id, parsed.data);
-      res.json({ batch, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to adjust stock' });
-    }
-  });
-
-  app.patch('/api/batches/:id/resolve', requireAuth, (req: AuthRequest, res) => {
-    if (!canAdjustStock(req.user!.role)) {
-      return res.status(403).json({ error: 'Insufficient permissions to resolve batch.' });
-    }
-    const parsed = batchResolveSchema.safeParse(req.body);
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const batch = store.resolveBatch(req.user!, req.params.id, parsed.data.note);
-      res.json({ batch, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to resolve batch' });
-    }
-  });
-
-  // Smart Discount Engine & Owner Approval Workflow
-  app.post('/api/discounts/generate', requireAuth, (req: AuthRequest, res) => {
-    const parsed = discountGenerateSchema.safeParse(req.body);
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const recommendation = store.generateRecommendationForBatch(req.user!, parsed.data.batchId);
-      res.status(201).json({ recommendation, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to generate recommendation' });
-    }
-  });
-
-  app.patch('/api/discounts/:id/edit', requireAuth, (req: AuthRequest, res) => {
-    if (!canEditSettings(req.user!.role)) {
-      return res.status(403).json({ error: 'Only Owners and Managers can edit proposed discounts.' });
-    }
-    const parsed = discountEditSchema.safeParse(req.body);
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const recommendation = store.editRecommendation(
-        req.user!,
-        req.params.id,
-        parsed.data.discountPct,
-        parsed.data.offerChannel
-      );
-      res.json({ recommendation, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update discount' });
-    }
-  });
-
-  app.patch('/api/discounts/:id/approve', requireAuth, (req: AuthRequest, res) => {
-    if (!canApproveDiscount(req.user!.role)) {
+  // Investments (Investor submits; Owner approves or declines)
+  app.post('/api/investments', requireAuth, (req: AuthRequest, res) => {
+    if (!canSubmitInvestment(req.user!.role)) {
       return res.status(403).json({
-        error: 'Explicit Store Owner approval is required to approve discounts.',
+        error: 'Switch to an Investor account to commit capital to launched products.',
       });
     }
-    const parsed = discountApproveSchema.safeParse(req.body ?? {});
+    const parsed = investmentCreateSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
     try {
-      const recommendation = store.approveRecommendation(
-        req.user!,
-        req.params.id,
-        parsed.data.offerChannel
-      );
-      res.json({ recommendation, bootstrap: store.getBootstrap(req.user!) });
+      const investment = store.submitInvestment(req.user!, parsed.data);
+      res.status(201).json({ investment, bootstrap: store.getBootstrap(req.user!) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Investment failed' });
+    }
+  });
+
+  app.patch('/api/investments/:id/approve', requireAuth, (req: AuthRequest, res) => {
+    if (!canApproveInvestments(req.user!.role)) {
+      return res.status(403).json({
+        error: 'Explicit Product Owner approval is required to accept investor commitments.',
+      });
+    }
+    try {
+      const investment = store.approveInvestment(req.user!, req.params.id);
+      res.json({ investment, bootstrap: store.getBootstrap(req.user!) });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Approval failed' });
     }
   });
 
-  app.patch('/api/discounts/:id/reject', requireAuth, (req: AuthRequest, res) => {
-    if (!canApproveDiscount(req.user!.role)) {
+  app.patch('/api/investments/:id/decline', requireAuth, (req: AuthRequest, res) => {
+    if (!canApproveInvestments(req.user!.role)) {
       return res.status(403).json({
-        error: 'Only the Store Owner can reject discount proposals.',
+        error: 'Only the Product Owner can decline investment offers.',
       });
     }
-    const parsed = discountRejectSchema.safeParse(req.body);
+    const parsed = investmentDeclineSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
     try {
-      const recommendation = store.rejectRecommendation(req.user!, req.params.id, parsed.data.reason);
-      res.json({ recommendation, bootstrap: store.getBootstrap(req.user!) });
+      const investment = store.declineInvestment(req.user!, req.params.id, parsed.data.reason);
+      res.json({ investment, bootstrap: store.getBootstrap(req.user!) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Rejection failed' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Decline failed' });
     }
   });
 
-  app.patch('/api/discounts/:id/publish', requireAuth, (req: AuthRequest, res) => {
-    if (!canPublishDiscount(req.user!.role)) {
-      return res.status(403).json({
-        error: 'Only the Store Owner can publish approved discounts.',
-      });
-    }
-    const parsed = discountApproveSchema.safeParse(req.body ?? {});
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const recommendation = store.publishRecommendation(
-        req.user!,
-        req.params.id,
-        parsed.data.offerChannel
-      );
-      res.json({ recommendation, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Publishing failed' });
-    }
-  });
-
-  // Sales recording
-  app.post('/api/sales', requireAuth, (req: AuthRequest, res) => {
-    const parsed = saleCreateSchema.safeParse(req.body);
-    if (!parsed.success) return sendZodError(res, parsed.error);
-    try {
-      const sale = store.recordSale(req.user!, parsed.data);
-      res.status(201).json({ sale, bootstrap: store.getBootstrap(req.user!) });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to record sale' });
-    }
-  });
-
-  // Settings
+  // Settings (Owner only)
   app.patch('/api/settings', requireAuth, (req: AuthRequest, res) => {
     if (!canEditSettings(req.user!.role)) {
-      return res.status(403).json({ error: 'Staff accounts cannot modify store intelligence settings.' });
+      return res.status(403).json({ error: 'Investor accounts cannot modify launchpad settings.' });
     }
     const parsed = settingsUpdateSchema.safeParse(req.body);
     if (!parsed.success) return sendZodError(res, parsed.error);
@@ -409,20 +260,20 @@ async function startServer() {
       store.updateSettings(req.user!, parsed.data);
       res.json({ bootstrap: store.getBootstrap(req.user!) });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update settings' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Settings update failed' });
     }
   });
 
   // Notifications
   app.patch('/api/notifications/read-all', requireAuth, (req: AuthRequest, res) => {
-    store.markAllNotificationsRead(req.user!);
+    store.markAllNotificationsRead();
     res.json({ bootstrap: store.getBootstrap(req.user!) });
   });
 
-  // Demo reset
+  // Demo reset (Owner only)
   app.post('/api/demo/reset', requireAuth, (req: AuthRequest, res) => {
-    if (!canApproveDiscount(req.user!.role)) {
-      return res.status(403).json({ error: 'Only the Store Owner can reset demonstration data.' });
+    if (!canApproveInvestments(req.user!.role)) {
+      return res.status(403).json({ error: 'Only the Product Owner can reset demonstration data.' });
     }
     store.resetDemoData();
     const owner = store.getDemoUserByRole('owner');
@@ -449,7 +300,7 @@ async function startServer() {
 
   const PORT = Number(process.env.PORT || 3000);
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Shelfmark Inventory Intelligence server listening on http://localhost:${PORT}`);
+    console.log(`Shelfmark Product Launch & Investor server listening on http://localhost:${PORT}`);
   });
 }
 

@@ -1,111 +1,95 @@
-import { AlertOctagon, AlertTriangle, CheckCircle2, Clock, ShieldAlert } from 'lucide-react';
-import type { DiscountStatus, UrgencyLevel } from '../../types/inventory';
+import { CheckCircle2, Clock, Flame, FileEdit, Sparkles, XCircle } from 'lucide-react';
+import type { FundingStage, InvestmentInstrument, InvestmentStatus } from '../../types/inventory';
 
-interface UrgencyIndicatorProps {
-  urgency: UrgencyLevel;
-  daysRemaining?: number;
-  compact?: boolean;
-  showDayDetail?: boolean;
+interface StageBadgeProps {
+  stage: FundingStage;
+  fundingPct?: number;
 }
 
-/**
- * High-contrast semantic status badge (micro-radius rectangular tag, never candy pills).
- * Always pairs an explicit icon + readable label + color contrast >= WCAG AA.
- */
-export function UrgencyIndicator({
-  urgency,
-  daysRemaining,
-  compact = false,
-  showDayDetail = true,
-}: UrgencyIndicatorProps) {
-  const config: Record<
-    UrgencyLevel,
-    {
-      label: string;
-      surfaceClass: string;
-      Icon: typeof AlertTriangle;
-    }
+export function FundingStageBadge({ stage, fundingPct }: StageBadgeProps) {
+  const styles: Record<
+    FundingStage,
+    { label: string; badgeClass: string; Icon: typeof Sparkles }
   > = {
-    expired: {
-      label: 'Expired',
-      surfaceClass: 'bg-[#D65B57]/12 text-[#A62F2B] border-[#D65B57]/30',
-      Icon: AlertOctagon,
+    open: {
+      label: 'Open',
+      badgeClass: 'bg-[#EEF6F2] text-[#236350] border-[#A8C9B5]',
+      Icon: Sparkles,
     },
-    critical: {
-      label: 'Critical',
-      surfaceClass: 'bg-[#B53D39]/14 text-[#8F2420] border-[#B53D39]/35',
-      Icon: ShieldAlert,
+    closing_soon: {
+      label: 'Closing Soon',
+      badgeClass: 'bg-[#FEF7EA] text-[#9A5B0C] border-[#E9A23B]/45',
+      Icon: Flame,
     },
-    high: {
-      label: 'Expiring Soon',
-      surfaceClass: 'bg-[#E9A23B]/14 text-[#925808] border-[#E9A23B]/35',
-      Icon: AlertTriangle,
-    },
-    moderate: {
-      label: 'Watch',
-      surfaceClass: 'bg-[#F6F7F3] text-[#4C5852] border-[#D5DDD5]',
-      Icon: Clock,
-    },
-    healthy: {
-      label: 'Healthy',
-      surfaceClass: 'bg-[#32836B]/10 text-[#1F5C4A] border-[#32836B]/25',
+    fully_funded: {
+      label: 'Fully Funded',
+      badgeClass: 'bg-[#172B27] text-white border-[#172B27]',
       Icon: CheckCircle2,
+    },
+    draft: {
+      label: 'Draft',
+      badgeClass: 'bg-[#F6F7F3] text-[#5F6A64] border-[#E3E8E2]',
+      Icon: FileEdit,
     },
   };
 
-  const { label, surfaceClass, Icon } = config[urgency];
-
-  let dayDetail = '';
-  if (daysRemaining !== undefined) {
-    if (daysRemaining < 0) {
-      dayDetail = `${Math.abs(daysRemaining)}d ago`;
-    } else if (daysRemaining === 0) {
-      dayDetail = 'Today';
-    } else {
-      dayDetail = `${daysRemaining}d left`;
-    }
-  }
+  const { label, badgeClass, Icon } = styles[stage];
 
   return (
-    <div className="inline-flex items-center gap-2 whitespace-nowrap">
+    <span className="inline-flex items-center gap-2 whitespace-nowrap">
       <span
-        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium leading-4 ${surfaceClass}`}
+        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11px] font-medium leading-4 ${badgeClass}`}
       >
         <Icon className="w-3 h-3 shrink-0 stroke-[2]" aria-hidden="true" />
         <span>{label}</span>
       </span>
-      {!compact && showDayDetail && dayDetail && (
-        <span className="font-mono text-[11px] tabular-nums text-[#5F6A64]">{dayDetail}</span>
+      {fundingPct !== undefined && (
+        <span className="font-mono text-[11px] text-[#5F6A64] tabular-nums">{fundingPct}%</span>
       )}
-    </div>
+    </span>
   );
 }
 
-export function DiscountStatusLabel({ status }: { status: DiscountStatus }) {
-  const map: Record<DiscountStatus, { text: string; classes: string }> = {
-    recommended: {
-      text: 'Pending Approval',
-      classes: 'bg-[#E9A23B]/14 text-[#925808] border-[#E9A23B]/35',
+export function InvestmentStatusBadge({ status }: { status: InvestmentStatus }) {
+  const config: Record<
+    InvestmentStatus,
+    { label: string; className: string; Icon: typeof Clock }
+  > = {
+    pending: {
+      label: 'Pending Approval',
+      className: 'bg-[#FEF7EA] text-[#9A5B0C] border-[#E9A23B]/45',
+      Icon: Clock,
     },
     approved: {
-      text: 'Approved · Ready to Publish',
-      classes: 'bg-[#172B27]/10 text-[#172B27] border-[#172B27]/25',
+      label: 'Approved & Funded',
+      className: 'bg-[#EEF6F2] text-[#236350] border-[#A8C9B5]',
+      Icon: CheckCircle2,
     },
-    published: {
-      text: 'Published Live',
-      classes: 'bg-[#32836B]/12 text-[#1F5C4A] border-[#32836B]/30',
-    },
-    rejected: {
-      text: 'Rejected',
-      classes: 'bg-[#F6F7F3] text-[#5F6A64] border-[#D5DDD5]',
+    declined: {
+      label: 'Declined',
+      className: 'bg-[#FDF2F2] text-[#B53D39] border-[#D65B57]/35',
+      Icon: XCircle,
     },
   };
-  const item = map[status];
+
+  const { label, className, Icon } = config[status];
   return (
     <span
-      className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-medium whitespace-nowrap ${item.classes}`}
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border text-[11px] font-medium whitespace-nowrap ${className}`}
     >
-      {item.text}
+      <Icon className="w-3 h-3 shrink-0 stroke-[2]" aria-hidden="true" />
+      <span>{label}</span>
     </span>
   );
+}
+
+export function formatInstrument(instrument: InvestmentInstrument): string {
+  switch (instrument) {
+    case 'equity':
+      return 'Equity Share';
+    case 'revenue_share':
+      return 'Revenue Share';
+    case 'preorder_batch':
+      return 'Pre-Order Batch';
+  }
 }

@@ -1,192 +1,178 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildInventoryReportCsv,
-  calculateDaysRemaining,
-  canApproveDiscount,
+  buildLaunchReportCsv,
+  calculateEstimatedShare,
+  calculateGrossMarginPct,
+  calculateProjectedReturn,
+  canApproveInvestments,
   canEditSettings,
-  classifyUrgency,
+  canManageProducts,
+  canSubmitInvestment,
   computeOverviewMetrics,
-  computeSmartDiscountProposal,
-  DEFAULT_DISCOUNT_RULES,
-  DEFAULT_THRESHOLDS,
-  enrichBatches,
-} from './intelligence';
-import type {
-  Category,
-  DiscountRecommendation,
-  InventoryBatch,
-  Product,
-  SalesRecord,
-} from '../types/inventory';
+  enrichProducts,
+} from './intelligence.ts';
+import type { Category, InvestmentOffer, LaunchProduct, LaunchSettings } from '../types/inventory.ts';
 
-const sampleProduct: Product = {
-  id: 'prod-1',
-  storeId: 'store-1',
-  categoryId: 'cat-dairy',
-  name: 'Organic Whole Milk',
-  sku: 'DRY-1042',
-  barcode: '0849102001042',
-  supplier: 'Meadowbrook Creamery',
-  unit: 'bottles',
-  purchasePrice: 3.1,
-  sellingPrice: 5.5,
-  createdAt: '2026-11-01T09:00:00.000Z',
-  updatedAt: '2026-11-01T09:00:00.000Z',
+const SETTINGS: LaunchSettings = {
+  defaultMinTicket: 1000,
+  closingSoonPctThreshold: 75,
+  maxOversubscriptionPct: 120,
+  autoCloseAtTarget: false,
 };
 
-const sampleCategories: Category[] = [
-  { id: 'cat-dairy', storeId: 'store-1', name: 'Dairy & Chilled', defaultShelfLifeDays: 10 },
+const CATEGORIES: Category[] = [
+  { id: 'cat-tv', name: 'Smart TVs & Displays' },
+  { id: 'cat-mon', name: 'Pro Monitors' },
 ];
 
-test('calculateDaysRemaining computes exact calendar differences across bands', () => {
-  const ref = '2026-11-30';
-  assert.equal(calculateDaysRemaining('2026-11-28', ref), -2);
-  assert.equal(calculateDaysRemaining('2026-11-30', ref), 0);
-  assert.equal(calculateDaysRemaining('2026-12-03', ref), 3);
-  assert.equal(calculateDaysRemaining('2026-12-07', ref), 7);
-  assert.equal(calculateDaysRemaining('2026-12-20', ref), 20);
+const SAMPLE_PRODUCTS: LaunchProduct[] = [
+  {
+    id: 'p1',
+    name: 'Lumina 65" OLED TV',
+    sku: 'TV-6501',
+    categoryId: 'cat-tv',
+    manufacturer: 'Lumina Vision',
+    tagline: 'Flagship 4K OLED smart television',
+    specs: '65" 4K 120Hz OLED · Dolby Vision',
+    manufacturingCost: 750,
+    retailPrice: 1500,
+    plannedUnits: 1000,
+    fundingTarget: 200000,
+    minTicket: 5000,
+    equityOfferedPct: 10,
+    projectedRoiPct: 24,
+    launchDate: '2026-11-15',
+    fundingDeadline: '2026-12-20',
+    imageUrl: '/src/assets/images/launch_oled_tv_1796144742793.jpg',
+    createdAt: '2026-11-15T10:00:00Z',
+  },
+  {
+    id: 'p2',
+    name: 'ApexView 32" 6K Monitor',
+    sku: 'MON-3204',
+    categoryId: 'cat-mon',
+    manufacturer: 'Apex Displays',
+    tagline: 'Color-calibrated 6K studio monitor',
+    specs: '32" 6K IPS Black · 99% DCI-P3',
+    manufacturingCost: 600,
+    retailPrice: 1200,
+    plannedUnits: 800,
+    fundingTarget: 100000,
+    minTicket: 2500,
+    equityOfferedPct: 8,
+    projectedRoiPct: 20,
+    launchDate: '2026-11-20',
+    fundingDeadline: '2026-12-30',
+    imageUrl: '/src/assets/images/launch_studio_monitor_1796144744070.jpg',
+    createdAt: '2026-11-20T10:00:00Z',
+  },
+];
+
+const SAMPLE_INVESTMENTS: InvestmentOffer[] = [
+  {
+    id: 'inv-1',
+    productId: 'p1',
+    investorId: 'u-inv-1',
+    investorName: 'Marcus Reid',
+    investorOrg: 'Northstar Seed Capital',
+    amount: 160000,
+    instrument: 'equity',
+    estimatedSharePct: 8,
+    projectedAnnualReturn: 38400,
+    note: 'Lead display tranche',
+    status: 'approved',
+    createdAt: '2026-11-22T09:00:00Z',
+  },
+  {
+    id: 'inv-2',
+    productId: 'p2',
+    investorId: 'u-inv-2',
+    investorName: 'Elena Sato',
+    investorOrg: 'Pacific Hardware Fund',
+    amount: 100000,
+    instrument: 'revenue_share',
+    estimatedSharePct: 8,
+    projectedAnnualReturn: 20000,
+    note: 'Full target subscription',
+    status: 'approved',
+    createdAt: '2026-11-25T11:00:00Z',
+  },
+  {
+    id: 'inv-3',
+    productId: 'p1',
+    investorId: 'u-inv-1',
+    investorName: 'Marcus Reid',
+    investorOrg: 'Northstar Seed Capital',
+    amount: 20000,
+    instrument: 'equity',
+    estimatedSharePct: 1,
+    projectedAnnualReturn: 4800,
+    note: 'Follow-on allocation',
+    status: 'pending',
+    createdAt: '2026-11-29T14:00:00Z',
+  },
+];
+
+test('unit economics, equity share, and projected return math are exact', () => {
+  assert.equal(calculateGrossMarginPct(750, 1500), 50);
+  assert.equal(calculateEstimatedShare(20000, 200000, 10), 1);
+  assert.equal(calculateProjectedReturn(25000, 24), 6000);
 });
 
-test('classifyUrgency honors configurable store thresholds', () => {
-  assert.equal(classifyUrgency(-1, DEFAULT_THRESHOLDS), 'expired');
-  assert.equal(classifyUrgency(0, DEFAULT_THRESHOLDS), 'critical');
-  assert.equal(classifyUrgency(3, DEFAULT_THRESHOLDS), 'critical');
-  assert.equal(classifyUrgency(4, DEFAULT_THRESHOLDS), 'high');
-  assert.equal(classifyUrgency(7, DEFAULT_THRESHOLDS), 'high');
-  assert.equal(classifyUrgency(12, DEFAULT_THRESHOLDS), 'moderate');
-  assert.equal(classifyUrgency(16, DEFAULT_THRESHOLDS), 'healthy');
-
-  const stricterThresholds = { criticalDays: 2, highDays: 5, moderateDays: 10 };
-  assert.equal(classifyUrgency(3, stricterThresholds), 'high');
-  assert.equal(classifyUrgency(11, stricterThresholds), 'healthy');
-});
-
-test('computeSmartDiscountProposal recommends transparent markdown and protects margin floor', () => {
-  const criticalBatch: InventoryBatch = {
-    id: 'batch-1',
-    storeId: 'store-1',
-    productId: 'prod-1',
-    batchNumber: 'LOT-2611A',
-    quantity: 30,
-    initialQuantity: 40,
-    receivedDate: '2026-11-22',
-    expiryDate: '2026-12-02',
-    status: 'active',
-  };
-
-  const proposal = computeSmartDiscountProposal(
-    sampleProduct,
-    criticalBatch,
-    2,
-    DEFAULT_THRESHOLDS,
-    DEFAULT_DISCOUNT_RULES
+test('enrichProducts dynamically computes funding progress and stage thresholds', () => {
+  const enriched = enrichProducts(
+    SAMPLE_PRODUCTS,
+    CATEGORIES,
+    SAMPLE_INVESTMENTS,
+    SETTINGS,
+    new Date(2026, 11, 1)
   );
+  const tv = enriched.find((p) => p.id === 'p1')!;
+  const mon = enriched.find((p) => p.id === 'p2')!;
 
-  assert.equal(proposal.eligible, true);
-  // Base 30% + 5% volume bonus for >= 25 units = 35%
-  assert.equal(proposal.recommendedDiscountPct, 35);
-  assert.equal(proposal.proposedPrice, 3.58);
-  assert.ok(proposal.proposedPrice >= sampleProduct.purchasePrice);
-  assert.match(proposal.explanation, /Critical/);
-  assert.match(proposal.explanation, /high-stock velocity adjustment/);
+  assert.equal(tv.approvedRaised, 160000);
+  assert.equal(tv.pendingCommitted, 20000);
+  assert.equal(tv.fundingPct, 80);
+  assert.equal(tv.stage, 'closing_soon');
 
-  // Expired batch must never be eligible for consumer discount
-  const expiredProposal = computeSmartDiscountProposal(
-    sampleProduct,
-    criticalBatch,
-    -1,
-    DEFAULT_THRESHOLDS,
-    DEFAULT_DISCOUNT_RULES
-  );
-  assert.equal(expiredProposal.eligible, false);
-  assert.equal(expiredProposal.recommendedDiscountPct, 0);
+  assert.equal(mon.approvedRaised, 100000);
+  assert.equal(mon.fundingPct, 100);
+  assert.equal(mon.stage, 'fully_funded');
 });
 
-test('RBAC restricts discount approval to owners and settings to owners/managers', () => {
-  assert.equal(canApproveDiscount('owner'), true);
-  assert.equal(canApproveDiscount('manager'), false);
-  assert.equal(canApproveDiscount('staff'), false);
+test('strict 2-role RBAC restricts management/approvals to owner and investing to investor', () => {
+  assert.equal(canManageProducts('owner'), true);
+  assert.equal(canManageProducts('investor'), false);
+
+  assert.equal(canApproveInvestments('owner'), true);
+  assert.equal(canApproveInvestments('investor'), false);
 
   assert.equal(canEditSettings('owner'), true);
-  assert.equal(canEditSettings('manager'), true);
-  assert.equal(canEditSettings('staff'), false);
+  assert.equal(canEditSettings('investor'), false);
+
+  assert.equal(canSubmitInvestment('investor'), true);
+  assert.equal(canSubmitInvestment('owner'), false);
 });
 
-test('computeOverviewMetrics and CSV export derive accurate totals from records', () => {
-  const batches: InventoryBatch[] = [
-    {
-      id: 'batch-crit',
-      storeId: 'store-1',
-      productId: 'prod-1',
-      batchNumber: 'LOT-01',
-      quantity: 10,
-      initialQuantity: 20,
-      receivedDate: '2026-11-24',
-      expiryDate: '2026-12-02',
-      status: 'active',
-    },
-    {
-      id: 'batch-healthy',
-      storeId: 'store-1',
-      productId: 'prod-1',
-      batchNumber: 'LOT-02',
-      quantity: 20,
-      initialQuantity: 20,
-      receivedDate: '2026-11-29',
-      expiryDate: '2026-12-25',
-      status: 'active',
-    },
-  ];
+test('computeOverviewMetrics aggregates totals accurately from approved vs pending offers', () => {
+  const enriched = enrichProducts(SAMPLE_PRODUCTS, CATEGORIES, SAMPLE_INVESTMENTS, SETTINGS);
+  const metrics = computeOverviewMetrics(enriched, SAMPLE_INVESTMENTS);
 
-  const recs: DiscountRecommendation[] = [
-    {
-      id: 'rec-1',
-      storeId: 'store-1',
-      batchId: 'batch-crit',
-      productId: 'prod-1',
-      originalPrice: 5.5,
-      recommendedDiscountPct: 30,
-      proposedPrice: 3.85,
-      availableQuantityAtCreation: 10,
-      daysRemainingAtCreation: 2,
-      explanation: 'Critical window markdown',
-      status: 'recommended',
-      createdAt: '2026-11-30T08:00:00.000Z',
-      updatedAt: '2026-11-30T08:00:00.000Z',
-    },
-  ];
+  assert.equal(metrics.totalProducts, 2);
+  assert.equal(metrics.closingSoonCount, 1);
+  assert.equal(metrics.fullyFundedCount, 1);
+  assert.equal(metrics.totalRaised, 260000);
+  assert.equal(metrics.totalTarget, 300000);
+  assert.equal(metrics.pendingInvestmentsCount, 1);
+  assert.equal(metrics.pendingInvestmentsAmount, 20000);
+  assert.equal(metrics.uniqueInvestors, 2);
+});
 
-  const sales: SalesRecord[] = [
-    {
-      id: 'sale-1',
-      storeId: 'store-1',
-      productId: 'prod-1',
-      batchId: 'batch-crit',
-      recommendationId: 'rec-1',
-      quantitySold: 6,
-      originalUnitPrice: 5.5,
-      soldUnitPrice: 3.85,
-      revenue: 23.1,
-      estimatedLossAvoided: 33.0,
-      isDiscounted: true,
-      recordedBy: 'Clara Vance',
-      soldAt: '2026-11-29T16:00:00.000Z',
-    },
-  ];
-
-  const enriched = enrichBatches(batches, [sampleProduct], sampleCategories, recs, DEFAULT_THRESHOLDS, '2026-11-30');
-  const metrics = computeOverviewMetrics([sampleProduct], enriched, recs, sales);
-
-  assert.equal(metrics.totalProducts, 1);
-  assert.equal(metrics.totalActiveUnits, 30);
-  assert.equal(metrics.totalInventoryValue, 165.0);
-  assert.equal(metrics.expiringSoonBatches, 1);
-  assert.equal(metrics.actualRecoveredRevenue, 23.1);
-  assert.equal(metrics.estimatedLossAvoided, 33.0);
-  assert.equal(metrics.pendingApprovalCount, 1);
-
-  const csv = buildInventoryReportCsv(enriched);
-  assert.match(csv, /^SKU,Product Name,Category/);
-  assert.match(csv, /DRY-1042,Organic Whole Milk,Dairy & Chilled,LOT-01/);
+test('buildLaunchReportCsv produces clean header and SKU rows', () => {
+  const enriched = enrichProducts(SAMPLE_PRODUCTS, CATEGORIES, SAMPLE_INVESTMENTS, SETTINGS);
+  const csv = buildLaunchReportCsv(enriched, SAMPLE_INVESTMENTS);
+  assert.ok(csv.startsWith('SKU,Product Name,Category'));
+  assert.ok(csv.includes('TV-6501'));
+  assert.ok(csv.includes('MON-3204'));
 });

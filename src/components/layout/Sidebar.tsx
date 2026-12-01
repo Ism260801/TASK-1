@@ -1,20 +1,18 @@
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BarChart3,
-  ClockAlert,
+  Briefcase,
+  Building2,
   ExternalLink,
-  Layers,
+  HandCoins,
   LayoutDashboard,
-  Package,
+  MonitorSmartphone,
   PanelLeftClose,
   PanelLeftOpen,
   Settings,
-  Store as StoreIcon,
-  Tag,
-  TrendingUp,
   X,
 } from 'lucide-react';
-import type { DashboardSection, Store, UserProfile } from '../../types/inventory';
+import type { DashboardSection, UserProfile, Workspace } from '../../types/inventory';
 
 interface SidebarProps {
   activeSection: DashboardSection;
@@ -23,10 +21,10 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  store: Store;
+  workspace: Workspace;
   user: UserProfile;
-  criticalCount: number;
-  pendingDiscountCount: number;
+  openProductsCount: number;
+  pendingInvestmentsCount: number;
   onOpenLanding: () => void;
 }
 
@@ -71,19 +69,17 @@ const NAV_GROUPS: NavGroup[] = [
   {
     items: [
       { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
-      { id: 'products', label: 'Products', Icon: Package },
-      { id: 'inventory', label: 'Inventory', Icon: Layers },
+      { id: 'products', label: 'Launched Products', Icon: MonitorSmartphone },
     ],
   },
   {
     items: [
-      { id: 'expiry', label: 'Expiry Intelligence', Icon: ClockAlert },
-      { id: 'discounts', label: 'Smart Discounts', Icon: Tag },
+      { id: 'investments', label: 'Investments', Icon: HandCoins },
+      { id: 'portfolio', label: 'Investor Portfolio', Icon: Briefcase },
     ],
   },
   {
     items: [
-      { id: 'sales', label: 'Sales & Performance', Icon: TrendingUp },
       { id: 'analytics', label: 'Analytics & Reports', Icon: BarChart3 },
       { id: 'settings', label: 'Settings', Icon: Settings },
     ],
@@ -97,10 +93,10 @@ export function Sidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
-  store,
+  workspace,
   user,
-  criticalCount,
-  pendingDiscountCount,
+  openProductsCount,
+  pendingInvestmentsCount,
   onOpenLanding,
 }: SidebarProps) {
   const renderNavContent = (isCollapsed: boolean) => (
@@ -144,22 +140,24 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Store workspace summary */}
+      {/* Workspace summary */}
       {!isCollapsed && (
         <div className="px-4 py-3.5 border-b border-white/[0.08] shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-7 h-7 rounded-md bg-white/[0.08] border border-white/[0.08] flex items-center justify-center shrink-0">
-              <StoreIcon className="w-3.5 h-3.5 text-[#A8C9B5]" aria-hidden="true" />
+              <Building2 className="w-3.5 h-3.5 text-[#A8C9B5]" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-white truncate leading-tight">{store.name}</p>
-              <p className="text-[11px] text-[#A8C9B5]/75 mt-0.5 truncate">{store.location}</p>
+              <p className="text-xs font-medium text-white truncate leading-tight">
+                {workspace.name}
+              </p>
+              <p className="text-[11px] text-[#A8C9B5]/75 mt-0.5 truncate">{workspace.location}</p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Navigation groups — designed to fit cleanly without nested scrollbars on desktop */}
+      {/* Navigation groups */}
       <nav aria-label="Main navigation" className="flex-1 px-3 py-4 space-y-4 overflow-y-auto">
         {NAV_GROUPS.map((group, groupIdx) => (
           <div
@@ -169,10 +167,10 @@ export function Sidebar({
             {group.items.map(({ id, label, Icon }) => {
               const isActive = activeSection === id;
               const badgeCount =
-                id === 'expiry'
-                  ? criticalCount
-                  : id === 'discounts'
-                    ? pendingDiscountCount
+                id === 'products'
+                  ? openProductsCount
+                  : id === 'investments'
+                    ? pendingInvestmentsCount
                     : 0;
 
               return (
@@ -210,9 +208,9 @@ export function Sidebar({
                       {badgeCount > 0 && (
                         <span
                           className={`font-mono text-[11px] tabular-nums font-medium px-1.5 py-0.5 rounded ${
-                            id === 'expiry'
-                              ? 'bg-[#D65B57]/25 text-[#FFD2D0]'
-                              : 'bg-[#E9A23B]/25 text-[#FFE1B0]'
+                            id === 'investments'
+                              ? 'bg-[#E9A23B]/25 text-[#FFE1B0]'
+                              : 'bg-white/12 text-[#D8E9DF]'
                           }`}
                         >
                           {badgeCount}
@@ -227,7 +225,7 @@ export function Sidebar({
         ))}
       </nav>
 
-      {/* Footer: Landing link & Profile card */}
+      {/* Footer: Showcase link & Profile card */}
       <div className="p-3 border-t border-white/[0.08] space-y-2 shrink-0">
         <button
           type="button"
@@ -235,13 +233,13 @@ export function Sidebar({
             onOpenLanding();
             onCloseMobile();
           }}
-          title={isCollapsed ? 'Product Landing Page' : undefined}
+          title={isCollapsed ? 'Product Showcase Page' : undefined}
           className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[#A8C9B5] hover:text-white hover:bg-white/[0.06] transition-colors ${
             isCollapsed ? 'justify-center px-2' : ''
           }`}
         >
           <ExternalLink className="w-4 h-4 shrink-0 stroke-[1.75]" aria-hidden="true" />
-          {!isCollapsed && <span className="truncate whitespace-nowrap">Product Landing Page</span>}
+          {!isCollapsed && <span className="truncate whitespace-nowrap">Product Showcase Page</span>}
         </button>
 
         <div
